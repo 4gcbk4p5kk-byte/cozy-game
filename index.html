@@ -1834,16 +1834,19 @@ button {
 
 
 /* ==========================================================================
-   COZY KITCHEN v3 — Moteur 2D Illustré Plein Écran (Style Matcha Café × Good Pizza)
-   15 gestes manuels au doigt + comptoir illustré (carrelage métro, bouilloire 80°C,
-   jauge verticale, bouteilles de lait & pompes de sirop interactives)
+   COZY KITCHEN v4 — Moteur Culinaire Physique & Réaliste (iPad & iPhone)
+   Vraie manipulation au doigt : prendre la cuillère, incliner la bouilloire,
+   toquer et ouvrir la coquille d'œuf, tranches qui tombent sous la lame,
+   bouteilles de lait qu'on glisse et penche, pompes qui s'enfoncent,
+   glaçons flottants, poche à douille 3D cannelée et cuisson réaliste !
    ========================================================================== */
 (function (global) {
   'use strict';
 
-  const INK = '#574137';
+  const INK = '#4E382E';
 
   function lerp(a, b, t) { return a + (b - a) * Math.max(0, Math.min(1, t)); }
+  function clamp(v, mn, mx) { return Math.max(mn, Math.min(mx, v)); }
   function hexToRgb(hex) {
     const clean = (hex || '#E5B887').replace('#', '');
     const n = parseInt(clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean, 16);
@@ -1851,7 +1854,7 @@ button {
   }
   function lerpColor(hexA, hexB, t) {
     const a = hexToRgb(hexA), b = hexToRgb(hexB);
-    const k = Math.max(0, Math.min(1, t));
+    const k = clamp(t, 0, 1);
     return `rgb(${Math.round(lerp(a.r, b.r, k))},${Math.round(lerp(a.g, b.g, k))},${Math.round(lerp(a.b, b.b, k))})`;
   }
 
@@ -1875,9 +1878,10 @@ button {
       this.stepScores = [];
       this.stepState = null;
 
-      this.dishArtwork = { pipingPoints: [], placedToppings: [], layers: [] };
-      this.pointer = { down: false, x: 0, y: 0, px: 0, py: 0 };
+      this.dishArtwork = { pipingStrokes: [], placedToppings: [], layers: [], iceCubes: [] };
+      this.pointer = { down: false, x: 0, y: 0, px: 0, py: 0, vx: 0, vy: 0 };
       this.particles = [];
+      this.ripples = [];
       this.lastSoundAt = 0;
 
       this._bindEvents();
@@ -1898,6 +1902,7 @@ button {
         this.pointer.down = true;
         this.pointer.x = p.x; this.pointer.y = p.y;
         this.pointer.px = p.x; this.pointer.py = p.y;
+        this.pointer.vx = 0; this.pointer.vy = 0;
         this._onDown(p.x, p.y);
       }, { passive: false });
 
@@ -1907,7 +1912,9 @@ button {
         const p = getPos(e);
         this.pointer.px = this.pointer.x; this.pointer.py = this.pointer.y;
         this.pointer.x = p.x; this.pointer.y = p.y;
-        this._onMove(p.x, p.y, p.x - this.pointer.px, p.y - this.pointer.py);
+        this.pointer.vx = p.x - this.pointer.px;
+        this.pointer.vy = p.y - this.pointer.py;
+        this._onMove(p.x, p.y, this.pointer.vx, this.pointer.vy);
       }, { passive: false });
 
       const onEnd = (e) => {
@@ -1940,7 +1947,8 @@ button {
       this.stepIndex = 0;
       this.stepScores = [];
       this.particles = [];
-      this.dishArtwork = { pipingPoints: [], placedToppings: [], layers: [] };
+      this.ripples = [];
+      this.dishArtwork = { pipingStrokes: [], placedToppings: [], layers: [], iceCubes: [] };
       this.active = true;
       this.resize();
       this._initStep(0);
@@ -1980,10 +1988,10 @@ button {
     confirmManualStep() {
       if (!this.stepState) return;
       if (this.stepState.type === 'pipe') {
-        const count = this.dishArtwork.pipingPoints.length;
+        const pts = this.dishArtwork.pipingStrokes.reduce((n, st) => n + st.points.length, 0);
         const req = this.order.requestedFrosting;
-        const okF = !req || this.dishArtwork.pipingPoints.some(p => p.id === req);
-        this._completeStep(Math.min(1, 0.72 + Math.min(1, count / 16) * 0.2 + (okF ? 0.08 : 0)));
+        const okF = !req || this.dishArtwork.pipingStrokes.some(st => st.id === req);
+        this._completeStep(Math.min(1, 0.72 + Math.min(1, pts / 22) * 0.2 + (okF ? 0.08 : 0)));
       } else if (this.stepState.type === 'top') {
         const placed = this.dishArtwork.placedToppings;
         const layers = this.dishArtwork.layers;
@@ -1991,28 +1999,30 @@ button {
         let matched = 0;
         req.forEach(rid => { if (placed.some(p => p.id === rid)) matched++; });
         const ratio = req.length ? matched / req.length : 1;
-        const totalActions = placed.length + layers.length;
-        this._completeStep(Math.min(1, 0.65 + ratio * 0.22 + Math.min(1, totalActions / 3) * 0.13));
+        this._completeStep(Math.min(1, 0.65 + ratio * 0.22 + Math.min(1, (placed.length + layers.length) / 3) * 0.13));
       } else if (this.stepState.type === 'bake' && this.stepState.phase === 'baking') {
         this._pullFromOven();
       }
     }
 
-    _callout(text) {
-      if (this.cb.onCallout) this.cb.onCallout(text);
-    }
+    _callout(text) { if (this.cb.onCallout) this.cb.onCallout(text); }
 
     _spawnParticles(x, y, color, count, opts) {
       const o = opts || {};
       for (let i = 0; i < count; i++) {
-        const ang = Math.random() * Math.PI * 2;
-        const spd = (o.speed || 75) * (0.4 + Math.random() * 0.8);
+        const ang = o.dir !== undefined ? o.dir + (Math.random() - 0.5) * (o.spread || 1.2) : Math.random() * Math.PI * 2;
+        const spd = (o.speed || 75) * (0.45 + Math.random() * 0.8);
         this.particles.push({
-          x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - (o.lift || 25),
-          r: (o.size || 4.5) * (0.6 + Math.random() * 0.7),
-          color, life: 1, decay: o.decay || 1.7, gravity: o.gravity !== undefined ? o.gravity : 170, star: !!o.star
+          x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - (o.lift || 22),
+          r: (o.size || 4.2) * (0.6 + Math.random() * 0.7),
+          color, life: 1, decay: o.decay || 1.6, gravity: o.gravity !== undefined ? o.gravity : 210,
+          star: !!o.star, steam: !!o.steam, curl: !!o.curl, rot: Math.random() * 6
         });
       }
+    }
+
+    _addRipple(x, y, maxR, color) {
+      this.ripples.push({ x, y, r: 4, maxR: maxR || 38, color: color || 'rgba(255,255,255,0.6)', life: 1 });
     }
 
     _throttleSound(ms, fn) {
@@ -2025,69 +2035,156 @@ button {
       return { cx: this.w / 2, cy: counterY - Math.min(82, this.h * 0.12), counterY };
     }
 
+    _detectFoodVisual(step) {
+      const txt = ((step && step.ingredient) || '' + ' ' + (this.recipe ? this.recipe.name : '')).toLowerCase();
+      if (/choco|noix|noisette/.test(txt)) return 'choco';
+      if (/avocat|concombre|herbe|basilic/.test(txt)) return 'avocado';
+      if (/fraise|tomate/.test(txt)) return 'strawberry';
+      if (/pomme|peche|mangue|citron|potiron|courge/.test(txt)) return 'apple';
+      if (/saumon|poisson/.test(txt)) return 'salmon';
+      if (/champignon/.test(txt)) return 'mushroom';
+      return 'strawberry';
+    }
+
     _initStep(idx) {
       this.stepIndex = idx;
       const step = this.recipe.steps[idx];
       if (!step) { this._finishAll(); return; }
 
-      const { cx, cy } = this._layout();
+      const { cx, cy, counterY } = this._layout();
 
       if (step.type === 'chop') {
-        this.stepState = { type: 'chop', cutsTotal: 5, cutDone: Array(5).fill(false), knifeX: cx + 115, knifeY: cy - 40, slashTrail: [] };
+        const foodKind = this._detectFoodVisual(step);
+        const slices = Array.from({ length: 6 }, (_, i) => ({
+          idx: i, cut: false, sepX: 0, sepY: 0, rot: 0, vx: 0, vy: 0
+        }));
+        this.stepState = {
+          type: 'chop', foodKind, cutsTotal: 5, slices,
+          knifeX: cx + 135, knifeY: cy - 68, knifeAngle: -0.35, cutting: false, slashTrail: []
+        };
       } else if (step.type === 'peel') {
-        this.stepState = { type: 'peel', stripsTotal: 5, peeled: Array(5).fill(false), peelerX: cx + 95, peelerY: cy - 50, skinColor: step.skinColor || '#D84A4A', fleshColor: step.fleshColor || '#FAF0D0' };
+        const strips = Array.from({ length: 5 }, (_, i) => ({
+          peeled: 0, done: false, curlY: 0
+        }));
+        this.stepState = {
+          type: 'peel', strips, peelerX: cx + 98, peelerY: cy - 58,
+          skinColor: step.skinColor || '#D84A4A', fleshColor: step.fleshColor || '#FAF0D0'
+        };
       } else if (step.type === 'crack') {
         const total = step.eggs || 2;
+        const cartonX = Math.max(58, cx - Math.min(220, this.w * 0.34));
         const eggs = Array.from({ length: total }, (_, i) => ({
-          id: i, homeX: Math.max(54, cx - 165 + i * 54), homeY: cy - 45,
-          x: Math.max(54, cx - 165 + i * 54), y: cy - 45, opened: false, dragging: false
+          id: i, homeX: cartonX + (i % 2) * 44, homeY: counterY - 58 - Math.floor(i / 2) * 40,
+          x: cartonX + (i % 2) * 44, y: counterY - 58 - Math.floor(i / 2) * 40,
+          stage: 0, // 0=entier, 1=fêlé sur le rebord, 2=ouvert!
+          shellOpen: 0, dragging: false
         }));
-        this.stepState = { type: 'crack', eggs, yolks: [], activeEgg: null };
+        this.stepState = { type: 'crack', cartonX, eggs, yolks: [], activeEgg: null, fallingShells: [] };
       } else if (step.type === 'pour') {
-        this.stepState = { type: 'pour', fill: 0, pouring: false, tilt: 0, color: step.color || '#89AF5E', isPowder: !!step.isPowder, sweetMin: 0.72, sweetMax: 0.96, label: step.ingredient || 'Eau 80°C' };
+        const kettleHomeX = Math.min(this.w - 86, cx + 125);
+        const kettleHomeY = counterY - 122;
+        const jarX = Math.max(26, cx - Math.min(240, this.w * 0.38));
+        this.stepState = {
+          type: 'pour',
+          phase: 'scoop', // 1. prendre une cuillerée dans le pot -> 2. glisser et pencher la bouilloire 80°C !
+          scoopDone: false,
+          draggingScoop: false,
+          scoopX: jarX + 34, scoopY: counterY - 98,
+          scoopHomeX: jarX + 34, scoopHomeY: counterY - 98,
+          powderHeap: 0,
+          kettleX: kettleHomeX, kettleY: kettleHomeY,
+          kettleHomeX, kettleHomeY,
+          draggingKettle: false,
+          fill: 0, tilt: 0, pouring: false,
+          color: step.color || '#89AF5E',
+          isPowder: !!step.isPowder,
+          sweetMin: 0.72, sweetMax: 0.94,
+          jarX
+        };
       } else if (step.type === 'mix') {
-        this.stepState = { type: 'mix', progress: 0, angle: 0, lastAngle: null, speedMult: this.options.hasMixer ? 1.45 : 1.0, batterColor: step.batterColor || '#93B087' };
+        // Vrais ingrédients séparés flottant dans le bol qui s'émulsionnent !
+        const chunks = [
+          { ang: 0.4, rad: 34, size: 15, col: '#F5BE41' }, // jaune d'oeuf
+          { ang: 2.1, rad: 38, size: 17, col: '#FFFDF8' }, // farine
+          { ang: 3.8, rad: 30, size: 13, col: '#F5E4B8' }, // beurre
+          { ang: 5.2, rad: 36, size: 14, col: step.batterColor || '#89AF5E' },
+          { ang: 1.3, rad: 18, size: 12, col: '#FFFDF8' }
+        ];
+        this.stepState = {
+          type: 'mix', progress: 0, angle: 0, lastAngle: null, speed: 0,
+          speedMult: this.options.hasMixer ? 1.4 : 1.0,
+          batterColor: step.batterColor || '#93B087',
+          chunks, foam: 0, whiskX: cx + 28, whiskY: cy - 10
+        };
       } else if (step.type === 'knead') {
-        this.stepState = { type: 'knead', progress: 0, pinX: cx, pinY: cy, doughColor: step.doughColor || '#F6E2B8', shape: step.shape || 'round' };
+        this.stepState = {
+          type: 'knead', progress: 0, stretchX: 0.55, stretchY: 0.55,
+          pinX: cx, pinY: cy - 10, pinRoll: 0, draggingPin: false,
+          doughColor: step.doughColor || '#F6E2B8', shape: step.shape || 'round'
+        };
       } else if (step.type === 'fill') {
-        this.stepState = { type: 'fill', slots: Array.from({ length: step.slots || 4 }, () => ({ filled: false })), scooping: false, scoopX: cx, scoopY: cy - 75, batterColor: step.batterColor || '#FBE8C2' };
+        const bowlX = Math.max(66, cx - Math.min(200, this.w * 0.32));
+        this.stepState = {
+          type: 'fill', bowlX, bowlY: counterY - 120,
+          slots: Array.from({ length: step.slots || 4 }, () => ({ fill: 0, done: false })),
+          hasScoopBatter: false, draggingScoop: false,
+          scoopX: bowlX, scoopY: counterY - 125,
+          batterColor: step.batterColor || '#FBE8C2'
+        };
       } else if (step.type === 'saute') {
-        this.stepState = { type: 'saute', progress: 0, panX: 0, panY: 0, panColor: step.panColor || '#CE965E', items: Array.from({ length: 7 }, (_, i) => ({ ox: Math.cos(i * 1.1) * 42, oy: Math.sin(i * 1.3) * 26, hop: 0 })) };
+        this.stepState = {
+          type: 'saute', progress: 0, panX: 0, panY: 0, heat: 0.4,
+          panColor: step.panColor || '#CE965E',
+          items: Array.from({ length: 8 }, (_, i) => ({
+            ox: Math.cos(i * 0.9) * (24 + (i % 3) * 14),
+            oy: Math.sin(i * 1.1) * (18 + (i % 2) * 12),
+            z: 0, vz: 0, rot: i * 0.7, cook: 0
+          }))
+        };
       } else if (step.type === 'bake') {
         const pro = this.options.hasOvenPro;
-        this.stepState = { type: 'bake', phase: 'insert', trayOffsetY: 88, draggingTray: false, cook: 0, goldMin: pro ? 0.56 : 0.62, goldMax: pro ? 0.88 : 0.84, dinged: false, rawColor: step.rawColor || '#F4DFB4', cookedColor: step.cookedColor || '#D48A3B', dish: step.dish || 'croissant' };
+        this.stepState = {
+          type: 'bake', phase: 'insert', trayOffsetY: 96, draggingTray: false, doorClose: 0,
+          cook: 0, goldMin: pro ? 0.56 : 0.62, goldMax: pro ? 0.88 : 0.84, dinged: false,
+          rawColor: step.rawColor || '#F4DFB4', cookedColor: step.cookedColor || '#D48A3B', dish: step.dish || 'croissant'
+        };
       } else if (step.type === 'blend') {
-        this.stepState = { type: 'blend', progress: 0, blending: false, spin: 0, drinkColor: step.drinkColor || '#F29472' };
+        const chunks = Array.from({ length: 8 }, (_, i) => ({
+          ang: i * 0.8, rad: 12 + (i % 3) * 14, yOff: (i % 4) * 16 - 20, col: i % 2 === 0 ? '#E85D6E' : '#F6C94E'
+        }));
+        this.stepState = { type: 'blend', progress: 0, blending: false, spin: 0, chunks, drinkColor: step.drinkColor || '#F29472' };
       } else if (step.type === 'froth') {
-        this.stepState = { type: 'froth', progress: 0, pitcherY: cy + 36, milkColor: step.milkColor || '#FFF9EE' };
+        this.stepState = { type: 'froth', progress: 0, pitcherY: cy + 36, foamBubbles: [], milkColor: step.milkColor || '#FFF9EE' };
       } else if (step.type === 'torch') {
         const spots = [];
         for (let r = 0; r < 3; r++) {
-          const count = r === 0 ? 1 : r * 6;
+          const count = r === 0 ? 1 : r * 7;
           for (let k = 0; k < count; k++) {
             const ang = (Math.PI * 2 * k) / count;
-            spots.push({ ox: Math.cos(ang) * r * 28, oy: Math.sin(ang) * r * 28, caramel: 0 });
+            spots.push({ ox: Math.cos(ang) * r * 28, oy: Math.sin(ang) * r * 28, caramel: 0, bubble: 0 });
           }
         }
         this.stepState = { type: 'torch', spots, torchX: cx + 95, torchY: cy - 45, firing: false, dishColor: step.dishColor || '#F4DA98' };
       } else if (step.type === 'pipe') {
         const defId = this.order.requestedFrosting || step.defaultFrosting || 'fraise';
         const fObj = global.CozyData.FROSTING_COLORS.find(f => f.id === defId) || global.CozyData.FROSTING_COLORS[0];
-        this.stepState = { type: 'pipe', base: step.base || 'cupcake', frostingId: fObj.id, frostingColor: fObj.color, bagX: cx + 90, bagY: cy - 55, lastDotX: -999, lastDotY: -999 };
+        this.stepState = {
+          type: 'pipe', base: step.base || 'cupcake', frostingId: fObj.id, frostingColor: fObj.color,
+          bagX: cx + 95, bagY: cy - 55, currentStroke: null
+        };
       } else if (step.type === 'top') {
         const suggested = (this.order.requestedToppings && this.order.requestedToppings.length) ? this.order.requestedToppings : (step.suggested || ['fraise', 'choco']);
         this.stepState = {
-          type: 'top',
-          selectedTopping: suggested[0] || 'fraise',
-          suggested,
+          type: 'top', selectedTopping: suggested[0] || 'fraise', suggested,
           isDrinkMontage: this.recipe.cat === 'boissons',
-          hasIce: false,
-          hasMilk: false,
-          hasSyrup: false,
-          hotZones: []
+          hotZones: [],
+          // Objet actuellement tenu au doigt (bouteille de lait, glaçon ou garniture !)
+          heldItem: null, // { kind, label, color, emoji, x, y, tilt }
+          pumpPress: [0, 0, 0, 0],
+          pourStream: null // { color, life, x, y }
         };
       } else if (step.type === 'wrap') {
-        this.stepState = { type: 'wrap', stage: 0, progress: 0, boxStyle: step.boxStyle || 'kraft' };
+        this.stepState = { type: 'wrap', flapFold: 0, ribbonTie: 0, slideUp: 0, stage: 0, boxStyle: step.boxStyle || 'kraft' };
       }
 
       if (this.cb.onStepChange) this.cb.onStepChange(this.stepIndex, step, this.stepState);
@@ -2097,11 +2194,11 @@ button {
       if (!this.stepState || this.stepState._completed) return;
       this.stepState._completed = true;
       const bonusKnife = (this.stepState.type === 'chop' && this.options.hasKnife) ? 0.08 : 0;
-      this.stepScores.push(Math.max(0.68, Math.min(1, (score || 0.96) + bonusKnife)));
+      this.stepScores.push(clamp((score || 0.96) + bonusKnife, 0.7, 1));
       const { cx, cy } = this._layout();
-      this._spawnParticles(cx, cy, '#F4C96B', 18, { speed: 125, star: true, gravity: 55 });
+      this._spawnParticles(cx, cy, '#F4C96B', 20, { speed: 135, star: true, gravity: 55 });
       if (global.CozyAudio) global.CozyAudio.playSuccess();
-      setTimeout(() => { if (this.active) this._initStep(this.stepIndex + 1); }, 420);
+      setTimeout(() => { if (this.active) this._initStep(this.stepIndex + 1); }, 440);
     }
 
     _finishAll() {
@@ -2115,207 +2212,374 @@ button {
       if (!s || s.type !== 'bake' || s.phase !== 'baking') return;
       s.phase = 'done';
       let score = 0.78;
-      if (s.cook >= s.goldMin && s.cook <= s.goldMax) { score = 1.0; this._callout('✨ Super doré !'); }
+      if (s.cook >= s.goldMin && s.cook <= s.goldMax) { score = 1.0; this._callout('✨ Cuisson dorée parfaite !'); }
       else if (s.cook >= s.goldMin - 0.14 && s.cook <= s.goldMax + 0.12) score = 0.88;
       if (global.CozyAudio) global.CozyAudio.playOvenDing();
       this._completeStep(score);
     }
 
     // =========================================================================
-    // INTERACTIONS TACTILES (DOWN / MOVE / UP)
+    // INTERACTIONS PHYSIQUES MANUELLES (DOWN / MOVE / UP)
     // =========================================================================
     _onDown(x, y) {
       const s = this.stepState;
       if (!s || s._completed) return;
-      const { cx, cy } = this._layout();
+      const { cx, cy, counterY } = this._layout();
 
-      if (s.type === 'chop') { s.knifeX = x; s.knifeY = y; s.slashTrail = [{ x, y, life: 1 }]; this._checkChopHit(x, y); }
-      else if (s.type === 'peel') { s.peelerX = x; s.peelerY = y; this._checkPeelHit(x, y); }
-      else if (s.type === 'crack') {
+      if (s.type === 'chop') {
+        s.cutting = true; s.knifeX = x; s.knifeY = y;
+        s.slashTrail = [{ x, y, life: 1 }];
+        this._checkChopHit(x, y);
+      } else if (s.type === 'peel') {
+        s.peelerX = x; s.peelerY = y;
+        this._checkPeelHit(x, y, 0.35);
+      } else if (s.type === 'crack') {
+        // 1. Attraper un œuf du carton ou taper un œuf déjà posé sur le bol
         for (let i = s.eggs.length - 1; i >= 0; i--) {
           const egg = s.eggs[i];
-          if (!egg.opened && Math.hypot(x - egg.x, y - egg.y) < 38) { egg.dragging = true; s.activeEgg = egg; break; }
+          if (egg.stage === 2) continue;
+          if (Math.hypot(x - egg.x, y - egg.y) < 40) {
+            if (egg.stage === 1) {
+              // Déjà fêlé au-dessus du bol : le 2e geste/tap ouvre les 2 coquilles !
+              this._openCrackedEgg(egg);
+              return;
+            }
+            egg.dragging = true; s.activeEgg = egg;
+            return;
+          }
         }
-        if (!s.activeEgg) {
-          const nextEgg = s.eggs.find(e => !e.opened);
-          if (nextEgg && Math.hypot(x - cx, y - cy) < 110) this._crackEggStep(nextEgg);
+        // Si on tape sur un œuf déjà fêlé au centre
+        const cracked = s.eggs.find(e => e.stage === 1);
+        if (cracked && Math.hypot(x - cx, y - cy) < 105) this._openCrackedEgg(cracked);
+      } else if (s.type === 'pour') {
+        if (s.phase === 'scoop') {
+          if (Math.hypot(x - s.scoopX, y - s.scoopY) < 62 || Math.hypot(x - (s.jarX + 32), y - (counterY - 50)) < 68) {
+            s.draggingScoop = true; s.scoopX = x; s.scoopY = y;
+            this._callout('🥄 Glisse la cuillère au-dessus du bol !');
+          }
+        } else {
+          // Attraper la bouilloire 80°C (ou toucher au-dessus du bol pour la déplacer et pencher)
+          s.draggingKettle = true;
+          s.kettleX = clamp(x, cx - 20, this.w - 40);
+          s.kettleY = clamp(y, 90, counterY - 60);
         }
-      }
-      else if (s.type === 'pour') { s.pouring = true; }
-      else if (s.type === 'mix') { s.lastAngle = Math.atan2(y - cy, x - cx); }
-      else if (s.type === 'knead') { s.pinX = x; s.pinY = y; }
-      else if (s.type === 'fill') { s.scooping = true; s.scoopX = x; s.scoopY = y; this._checkFillSlot(x, y); }
-      else if (s.type === 'saute') { s.panX = Math.max(-34, Math.min(34, (x - cx) * 0.25)); }
-      else if (s.type === 'bake') {
+      } else if (s.type === 'mix') {
+        s.lastAngle = Math.atan2(y - (cy + 12), x - cx);
+        s.whiskX = x; s.whiskY = y;
+      } else if (s.type === 'knead') {
+        s.draggingPin = true; s.pinX = x; s.pinY = y;
+      } else if (s.type === 'fill') {
+        s.draggingScoop = true; s.scoopX = x; s.scoopY = y;
+        if (Math.hypot(x - s.bowlX, y - s.bowlY) < 75) {
+          s.hasScoopBatter = true;
+          if (global.CozyAudio) global.CozyAudio.playPlop();
+          this._callout('🧁 Glisse la cuillère sur un moule !');
+        } else if (s.hasScoopBatter) {
+          this._checkFillSlot(x, y);
+        }
+      } else if (s.type === 'saute') {
+        s.panX = clamp((x - cx) * 0.28, -36, 36);
+      } else if (s.type === 'bake') {
         if (s.phase === 'insert') s.draggingTray = true;
-        else if (s.phase === 'baking' && s.cook >= 0.32) this._pullFromOven();
+        else if (s.phase === 'baking' && s.cook >= 0.30) this._pullFromOven();
+      } else if (s.type === 'blend') {
+        s.blending = true;
+      } else if (s.type === 'froth') {
+        s.pitcherY = clamp(y, cy - 32, cy + 68);
+      } else if (s.type === 'torch') {
+        s.firing = true; s.torchX = x; s.torchY = y;
+        this._applyTorch(x, y, 0.25);
+      } else if (s.type === 'pipe') {
+        s.bagX = x; s.bagY = y;
+        const stroke = { id: s.frostingId, color: s.frostingColor, points: [] };
+        this.dishArtwork.pipingStrokes.push(stroke);
+        s.currentStroke = stroke;
+        this._addPipePoint(x, y);
+      } else if (s.type === 'top') {
+        this._onTopDown(x, y);
+      } else if (s.type === 'wrap') {
+        this._advanceWrap(0.24);
       }
-      else if (s.type === 'blend') { s.blending = true; }
-      else if (s.type === 'froth') { s.pitcherY = Math.max(cy - 30, Math.min(cy + 65, y)); }
-      else if (s.type === 'torch') { s.firing = true; s.torchX = x; s.torchY = y; this._applyTorch(x, y, 0.28); }
-      else if (s.type === 'pipe') { s.bagX = x; s.bagY = y; this._addPipeDot(x, y); }
-      else if (s.type === 'top') { this._handleTopTap(x, y); }
-      else if (s.type === 'wrap') { this._advanceWrap(0.32); }
     }
 
     _onMove(x, y, dx, dy) {
       const s = this.stepState;
       if (!s || s._completed) return;
-      const { cx, cy } = this._layout();
+      const { cx, cy, counterY } = this._layout();
       const dist = Math.hypot(dx, dy);
 
-      if (s.type === 'chop') {
+      if (s.type === 'chop' && s.cutting) {
         s.knifeX = x; s.knifeY = y;
+        s.knifeAngle = -0.35 + clamp(dy * 0.025, -0.25, 0.45);
         s.slashTrail.push({ x, y, life: 1 });
-        if (s.slashTrail.length > 14) s.slashTrail.shift();
-        if (dist > 3) this._checkChopHit(x, y);
+        if (s.slashTrail.length > 12) s.slashTrail.shift();
+        if (dist > 2) this._checkChopHit(x, y);
       } else if (s.type === 'peel') {
         s.peelerX = x; s.peelerY = y;
-        if (dist > 3) this._checkPeelHit(x, y);
+        if (dist > 2) this._checkPeelHit(x, y, Math.max(0.18, Math.abs(dy) / 55));
       } else if (s.type === 'crack' && s.activeEgg) {
         s.activeEgg.x = x; s.activeEgg.y = y;
-        if (Math.hypot(x - cx, y - cy) < 96) {
-          this._crackEggStep(s.activeEgg);
+        // Étape 1 réaliste : toucher le rebord du bol fêle la coquille !
+        const dBowl = Math.hypot(x - cx, y - (cy + 16));
+        if (s.activeEgg.stage === 0 && dBowl < 98 && dBowl > 45) {
+          s.activeEgg.stage = 1;
+          s.activeEgg.x = cx; s.activeEgg.y = cy - 42;
           s.activeEgg.dragging = false; s.activeEgg = null;
+          if (global.CozyAudio) global.CozyAudio.playChop();
+          this._spawnParticles(cx, cy - 30, '#F6E2CA', 6, { speed: 60, size: 3.5 });
+          this._callout('🥚 Coquille fêlée ! Touche l’œuf pour l’ouvrir !');
+        } else if (s.activeEgg.stage === 0 && dBowl <= 45) {
+          s.activeEgg.stage = 1;
+          s.activeEgg.x = cx; s.activeEgg.y = cy - 42;
+          s.activeEgg.dragging = false; s.activeEgg = null;
+          if (global.CozyAudio) global.CozyAudio.playChop();
+          this._callout('🥚 Coquille fêlée ! Touche l’œuf pour l’ouvrir !');
+        }
+      } else if (s.type === 'pour') {
+        if (s.phase === 'scoop' && s.draggingScoop) {
+          s.scoopX = x; s.scoopY = y;
+          // Lâcher la poudre dans le bol quand la cuillère passe au-dessus !
+          if (Math.hypot(x - cx, y - (counterY - 72)) < 76) {
+            s.draggingScoop = false;
+            s.scoopDone = true;
+            s.powderHeap = 1;
+            s.phase = 'kettle';
+            if (global.CozyAudio) global.CozyAudio.playPour(true);
+            this._spawnParticles(cx, counterY - 56, s.color, 14, { speed: 55, size: 4, gravity: 150 });
+            this._callout('🫖 Glisse la bouilloire 80°C au-dessus du bol pour verser !');
+          }
+        } else if (s.phase === 'kettle' && s.draggingKettle) {
+          s.kettleX = clamp(x, cx - 20, this.w - 30);
+          s.kettleY = clamp(y, 85, counterY - 58);
+          s.pouring = Math.hypot(s.kettleX - (cx + 76), s.kettleY - (counterY - 135)) < 115;
         }
       } else if (s.type === 'mix') {
-        const ang = Math.atan2(y - cy, x - cx);
-        if (s.lastAngle !== null && Math.hypot(x - cx, y - cy) < Math.min(this.w, this.h) * 0.42) {
+        s.whiskX = clamp(x, cx - 72, cx + 72);
+        s.whiskY = clamp(y, cy - 60, cy + 78);
+        const ang = Math.atan2(y - (cy + 12), x - cx);
+        if (s.lastAngle !== null && Math.hypot(x - cx, y - (cy + 12)) < 125) {
           let delta = ang - s.lastAngle;
           if (delta > Math.PI) delta -= Math.PI * 2;
           if (delta < -Math.PI) delta += Math.PI * 2;
           const amount = Math.abs(delta);
           if (amount > 0.02 && amount < 1.2) {
             s.angle += delta;
-            s.progress = Math.min(1, s.progress + (amount / (Math.PI * 4.8)) * s.speedMult);
-            this._throttleSound(150, () => global.CozyAudio && global.CozyAudio.playMix());
-            if (Math.random() < 0.35) this._spawnParticles(x, y, '#FFFBF2', 1, { speed: 28, size: 3.5, gravity: 20 });
-            if (s.progress >= 1) this._completeStep(1.0);
+            s.speed = Math.min(1, s.speed + amount * 0.4);
+            s.progress = Math.min(1, s.progress + (amount / (Math.PI * 5.2)) * s.speedMult);
+            s.foam = Math.min(1, s.foam + amount * 0.06);
+            this._throttleSound(140, () => global.CozyAudio && global.CozyAudio.playMix());
+            if (Math.random() < 0.35) this._spawnParticles(s.whiskX, s.whiskY, '#FFFDF5', 1, { speed: 32, size: 3.2, gravity: 40 });
+            if (s.progress >= 1) { this._callout('✨ Texture soyeuse parfaite !'); this._completeStep(1.0); }
           }
         }
         s.lastAngle = ang;
-      } else if (s.type === 'knead') {
+      } else if (s.type === 'knead' && s.draggingPin) {
         s.pinX = x; s.pinY = y;
-        if (dist > 2 && Math.hypot(x - cx, y - cy) < Math.min(this.w, this.h) * 0.45) {
-          s.progress = Math.min(1, s.progress + dist / 820);
-          this._throttleSound(170, () => global.CozyAudio && global.CozyAudio.playKnead());
-          if (Math.random() < 0.4) this._spawnParticles(x, y, '#FFFDF7', 2, { speed: 35, size: 4, gravity: 35 });
-          if (s.progress >= 1) this._completeStep(1.0);
+        s.pinRoll += (dx + dy) * 0.08;
+        if (dist > 2 && Math.hypot(x - cx, y - (cy + 14)) < 155) {
+          s.stretchX = Math.min(1.18, s.stretchX + Math.abs(dx) / 920 + dist / 2400);
+          s.stretchY = Math.min(1.05, s.stretchY + Math.abs(dy) / 920 + dist / 2400);
+          s.progress = clamp(((s.stretchX - 0.55) / 0.63 + (s.stretchY - 0.55) / 0.5) * 0.5, 0, 1);
+          this._throttleSound(165, () => global.CozyAudio && global.CozyAudio.playKnead());
+          if (Math.random() < 0.45) this._spawnParticles(x, y, 'rgba(255,253,247,0.9)', 2, { speed: 42, size: 4.5, gravity: 35 });
+          if (s.progress >= 1) { this._callout('🥐 Pâte parfaitement étalée !'); this._completeStep(1.0); }
         }
-      } else if (s.type === 'fill' && s.scooping) {
-        s.scoopX = x; s.scoopY = y; this._checkFillSlot(x, y);
+      } else if (s.type === 'fill' && s.draggingScoop) {
+        s.scoopX = x; s.scoopY = y;
+        if (!s.hasScoopBatter && Math.hypot(x - s.bowlX, y - s.bowlY) < 72) {
+          s.hasScoopBatter = true;
+          if (global.CozyAudio) global.CozyAudio.playPlop();
+        }
+        if (s.hasScoopBatter) this._checkFillSlot(x, y);
       } else if (s.type === 'saute') {
-        s.panX = Math.max(-42, Math.min(42, (x - cx) * 0.35));
-        s.panY = Math.max(-18, Math.min(18, (y - cy) * 0.18));
-        if (dist > 2) {
-          s.progress = Math.min(1, s.progress + dist / 800);
-          s.items.forEach(it => { it.hop = Math.min(14, it.hop + Math.random() * 5); });
-          this._throttleSound(180, () => global.CozyAudio && global.CozyAudio.playSizzle());
-          if (s.progress >= 1) this._completeStep(1.0);
+        s.panX = clamp((x - cx) * 0.36, -46, 46);
+        s.panY = clamp((y - cy) * 0.2, -20, 20);
+        if (dist > 2.5) {
+          s.progress = Math.min(1, s.progress + dist / 780);
+          s.items.forEach(it => {
+            it.vz = Math.max(it.vz, 55 + Math.random() * 65);
+            it.rot += (Math.random() - 0.5) * 0.6;
+            it.cook = s.progress;
+          });
+          this._throttleSound(170, () => global.CozyAudio && global.CozyAudio.playSizzle());
+          if (Math.random() < 0.4) this._spawnParticles(cx + s.panX + (Math.random() - 0.5) * 65, cy + s.panY - 12, 'rgba(255,252,240,0.75)', 1, { speed: 35, size: 6, gravity: -45, steam: true });
+          if (s.progress >= 1) { this._callout('🍳 Saisi à la perfection !'); this._completeStep(1.0); }
         }
       } else if (s.type === 'bake' && s.phase === 'insert' && s.draggingTray) {
-        s.trayOffsetY = Math.max(0, Math.min(100, s.trayOffsetY + dy));
-        if (s.trayOffsetY <= 18) { s.trayOffsetY = 0; s.phase = 'baking'; s.draggingTray = false; if (global.CozyAudio) global.CozyAudio.playSizzle(); }
+        s.trayOffsetY = clamp(s.trayOffsetY + dy, 0, 105);
+        if (s.trayOffsetY <= 16) {
+          s.trayOffsetY = 0; s.phase = 'baking'; s.draggingTray = false;
+          if (global.CozyAudio) global.CozyAudio.playSizzle();
+          this._callout('🔥 Porte fermée ! Sors quand c’est doré !');
+        }
       } else if (s.type === 'blend') {
         s.blending = true;
         if (dist > 2) { s.progress = Math.min(1, s.progress + dist / 900); if (s.progress >= 1) this._completeStep(1.0); }
       } else if (s.type === 'froth') {
-        s.pitcherY = Math.max(cy - 32, Math.min(cy + 65, y));
+        s.pitcherY = clamp(y, cy - 32, cy + 68);
         if (Math.abs(dy) > 1.5) {
-          s.progress = Math.min(1, s.progress + Math.abs(dy) / 520);
-          this._throttleSound(150, () => global.CozyAudio && global.CozyAudio.playFroth());
-          if (Math.random() < 0.45) this._spawnParticles(cx + (Math.random() - 0.5) * 34, s.pitcherY - 35, '#FFFFFF', 2, { speed: 35, size: 4, gravity: -40 });
-          if (s.progress >= 1) this._completeStep(1.0);
+          s.progress = Math.min(1, s.progress + Math.abs(dy) / 500);
+          this._throttleSound(145, () => global.CozyAudio && global.CozyAudio.playFroth());
+          if (Math.random() < 0.5) this._spawnParticles(cx + (Math.random() - 0.5) * 32, s.pitcherY - 34, '#FFFFFF', 2, { speed: 36, size: 5, gravity: -45, steam: true });
+          if (s.progress >= 1) { this._callout('☕ Micro-mousse veloutée !'); this._completeStep(1.0); }
         }
       } else if (s.type === 'torch') {
-        s.firing = true; s.torchX = x; s.torchY = y; this._applyTorch(x, y, 0.22);
-      } else if (s.type === 'pipe') {
+        s.firing = true; s.torchX = x; s.torchY = y;
+        this._applyTorch(x, y, 0.22);
+      } else if (s.type === 'pipe' && s.currentStroke) {
         s.bagX = x; s.bagY = y;
-        if (Math.hypot(x - s.lastDotX, y - s.lastDotY) >= 11) this._addPipeDot(x, y);
-      } else if (s.type === 'wrap' && dist > 3) {
-        this._advanceWrap(dist / 300);
+        this._addPipePoint(x, y);
+      } else if (s.type === 'top' && s.heldItem) {
+        s.heldItem.x = x; s.heldItem.y = y;
+        const overGlass = Math.hypot(x - cx, y - (counterY - 125)) < 88;
+        s.heldItem.tilt = overGlass ? Math.min(1, (s.heldItem.tilt || 0) + 0.14) : Math.max(0, (s.heldItem.tilt || 0) - 0.14);
+        // Verser en continu si on penche la bouteille de lait au-dessus du verre !
+        if (s.heldItem.kind === 'milk' && overGlass && !s.heldItem.poured) {
+          s.heldItem.pourTimer = (s.heldItem.pourTimer || 0) + 1;
+          this._throttleSound(130, () => global.CozyAudio && global.CozyAudio.playPour(false));
+          this._spawnParticles(cx, counterY - 82, s.heldItem.color, 2, { speed: 30, size: 4, gravity: 140 });
+          if (s.heldItem.pourTimer >= 12) {
+            s.heldItem.poured = true;
+            this.dishArtwork.layers.push({ kind: 'milk', color: s.heldItem.color, label: s.heldItem.label });
+            this._addRipple(cx, counterY - 75, 42, s.heldItem.color);
+            this._callout('Ooh, des couches ! ✨');
+          }
+        }
+      } else if (s.type === 'wrap' && dist > 2.5) {
+        this._advanceWrap(dist / 290);
       }
     }
 
-    _onUp() {
+    _onUp(x, y) {
       const s = this.stepState;
       if (!s || s._completed) return;
-      if (s.type === 'crack' && s.activeEgg) {
-        if (!s.activeEgg.opened) { s.activeEgg.x = s.activeEgg.homeX; s.activeEgg.y = s.activeEgg.homeY; }
+      const { cx, counterY } = this._layout();
+
+      if (s.type === 'chop') s.cutting = false;
+      else if (s.type === 'crack' && s.activeEgg) {
+        if (s.activeEgg.stage === 0) { s.activeEgg.x = s.activeEgg.homeX; s.activeEgg.y = s.activeEgg.homeY; }
         s.activeEgg.dragging = false; s.activeEgg = null;
       } else if (s.type === 'pour') {
-        s.pouring = false;
-        if (s.fill >= s.sweetMin) {
-          this._callout('✨ Dosage parfait !');
-          this._completeStep(s.fill <= s.sweetMax ? 1.0 : 0.88);
+        if (s.draggingScoop) { s.draggingScoop = false; s.scoopX = s.scoopHomeX; s.scoopY = s.scoopHomeY; }
+        if (s.draggingKettle) {
+          s.draggingKettle = false; s.pouring = false;
+          if (s.fill >= s.sweetMin) {
+            this._callout('✨ Dosage parfait !');
+            this._completeStep(s.fill <= s.sweetMax ? 1.0 : 0.88);
+          } else {
+            s.kettleX = s.kettleHomeX; s.kettleY = s.kettleHomeY;
+          }
         }
-      } else if (s.type === 'fill') s.scooping = false;
+      } else if (s.type === 'knead') s.draggingPin = false;
+      else if (s.type === 'fill') s.draggingScoop = false;
       else if (s.type === 'blend') s.blending = false;
       else if (s.type === 'torch') s.firing = false;
+      else if (s.type === 'pipe') s.currentStroke = null;
       else if (s.type === 'bake' && s.phase === 'insert') {
         s.draggingTray = false;
         if (s.trayOffsetY < 45) { s.trayOffsetY = 0; s.phase = 'baking'; if (global.CozyAudio) global.CozyAudio.playSizzle(); }
+      } else if (s.type === 'top' && s.heldItem) {
+        const h = s.heldItem;
+        const overGlass = Math.hypot(x - cx, y - (counterY - 90)) < 110;
+        if (h.kind === 'ice' && overGlass) {
+          for (let i = 0; i < 3; i++) {
+            this.dishArtwork.iceCubes.push({ ox: (i - 1) * 24 + (Math.random() - 0.5) * 8, y: -95 - i * 16, vy: 0, rot: (Math.random() - 0.5) * 0.5 });
+          }
+          this.dishArtwork.layers.push({ kind: 'ice', color: '#E0F2FE', label: 'Glaçons' });
+          this._addRipple(cx, counterY - 70, 38, 'rgba(255,255,255,0.8)');
+          if (global.CozyAudio) global.CozyAudio.playPlop();
+          this._callout('❄️ Glaçons plongés !');
+        } else if (h.kind === 'milk' && overGlass && !h.poured) {
+          this.dishArtwork.layers.push({ kind: 'milk', color: h.color, label: h.label });
+          if (global.CozyAudio) global.CozyAudio.playPour(false);
+          this._callout('Ooh, des couches ! ✨');
+        }
+        s.heldItem = null;
       }
     }
 
+    // =========================================================================
+    // MÉCANIQUES DÉTAILLÉES PAR GESTE
+    // =========================================================================
     _checkChopHit(x, y) {
       const s = this.stepState;
       const { cx, cy } = this._layout();
       const bw = Math.min(this.w * 0.65, 340);
-      const startX = cx - bw * 0.38;
-      const spacing = (bw * 0.76) / (s.cutsTotal - 1);
+      const startX = cx - bw * 0.36;
+      const spacing = (bw * 0.72) / (s.cutsTotal - 1);
       for (let i = 0; i < s.cutsTotal; i++) {
-        if (s.cutDone[i]) continue;
+        if (s.slices[i].cut) continue;
         const lx = startX + i * spacing;
-        if (Math.abs(x - lx) < 24 && Math.abs(y - cy) < 68) {
-          s.cutDone[i] = true;
+        if (Math.abs(x - lx) < 22 && Math.abs(y - (cy + 14)) < 68) {
+          s.slices[i].cut = true;
+          s.slices[i].vx = -18 - i * 4;
+          s.slices[i].vy = (Math.random() - 0.5) * 26;
           if (global.CozyAudio) global.CozyAudio.playChop();
-          this._spawnParticles(lx, cy, this.getCurrentStep().itemColor || '#DE4E5E', 8, { speed: 70 });
-          if (s.cutDone.every(Boolean)) this._completeStep(1.0);
+          const col = s.foodKind === 'avocado' ? '#95C267' : (s.foodKind === 'choco' ? '#5A3828' : (s.foodKind === 'salmon' ? '#EE9578' : '#E34E5E'));
+          this._spawnParticles(lx, cy + 14, col, 9, { speed: 78, size: 3.5 });
+          if (s.slices.slice(0, s.cutsTotal).every(sl => sl.cut)) {
+            this._callout('🔪 Découpe de chef !');
+            this._completeStep(1.0);
+          }
         }
       }
     }
 
-    _checkPeelHit(x, y) {
+    _checkPeelHit(x, y, power) {
       const s = this.stepState;
       const { cx, cy } = this._layout();
-      for (let i = 0; i < s.stripsTotal; i++) {
-        if (s.peeled[i]) continue;
+      for (let i = 0; i < s.strips.length; i++) {
+        const st = s.strips[i];
+        if (st.done) continue;
         const sx = cx - 64 + i * 32;
-        if (Math.abs(x - sx) < 22 && Math.abs(y - cy) < 76) {
-          s.peeled[i] = true;
-          if (global.CozyAudio) global.CozyAudio.playPeel();
-          this._spawnParticles(sx, cy, s.skinColor, 8, { speed: 75 });
-          if (s.peeled.every(Boolean)) this._completeStep(1.0);
+        if (Math.abs(x - sx) < 22 && Math.abs(y - (cy + 10)) < 76) {
+          st.peeled = Math.min(1, st.peeled + power);
+          this._throttleSound(110, () => global.CozyAudio && global.CozyAudio.playPeel());
+          this._spawnParticles(sx, cy + 10 + st.peeled * 40, s.skinColor, 2, { speed: 55, curl: true, size: 5 });
+          if (st.peeled >= 0.85) {
+            st.done = true;
+            if (s.strips.every(z => z.done)) { this._callout('🍐 Bien épluché !'); this._completeStep(1.0); }
+          }
         }
       }
     }
 
-    _crackEggStep(egg) {
+    _openCrackedEgg(egg) {
       const s = this.stepState;
       const { cx, cy } = this._layout();
-      egg.opened = true;
+      egg.stage = 2;
       if (global.CozyAudio) global.CozyAudio.playCrack();
-      this._spawnParticles(cx, cy - 30, '#FFF8EE', 10, { speed: 85 });
-      s.yolks.push({ x: cx + (Math.random() - 0.5) * 44, y: cy + (Math.random() - 0.5) * 24, r: 17 });
-      if (s.eggs.every(e => e.opened)) this._completeStep(1.0);
+      // Deux demi-coquilles qui s'écartent
+      s.fallingShells.push({ x: cx - 14, y: cy - 38, vx: -75, vy: -45, rot: -0.4, vr: -4, life: 1 });
+      s.fallingShells.push({ x: cx + 14, y: cy - 38, vx: 75, vy: -45, rot: 0.4, vr: 4, life: 1 });
+      s.yolks.push({ x: cx + (Math.random() - 0.5) * 42, y: cy + 16 + (Math.random() - 0.5) * 20, r: 17, wobble: 1 });
+      this._addRipple(cx, cy + 16, 48, 'rgba(255,250,235,0.75)');
+      if (s.eggs.every(e => e.stage === 2)) {
+        this._callout('🥚 Œufs cassés sans coquille !');
+        this._completeStep(1.0);
+      } else {
+        this._callout('🥚 Super ! Prends l’œuf suivant dans la boîte');
+      }
     }
 
     _getFillSlotPositions() {
       const s = this.stepState;
       const { cx, cy } = this._layout();
-      const spread = Math.min(this.w * 0.62, 320);
-      return s.slots.map((_, i) => ({ x: cx - spread / 2 + (spread / Math.max(1, s.slots.length - 1)) * i, y: cy + 8 }));
+      const spread = Math.min(this.w * 0.58, 300);
+      return s.slots.map((_, i) => ({ x: cx - spread / 2 + (spread / Math.max(1, s.slots.length - 1)) * i + 26, y: cy + 18 }));
     }
 
     _checkFillSlot(x, y) {
       const s = this.stepState;
       this._getFillSlotPositions().forEach((pos, idx) => {
-        if (!s.slots[idx].filled && Math.hypot(x - pos.x, y - pos.y) < 42) {
-          s.slots[idx].filled = true;
+        if (!s.slots[idx].done && Math.hypot(x - pos.x, y - pos.y) < 40) {
+          s.slots[idx].done = true;
+          s.slots[idx].fill = 1;
+          s.hasScoopBatter = false; // Il faut reprendre de la pâte dans le bol !
           if (global.CozyAudio) global.CozyAudio.playPlop();
-          this._spawnParticles(pos.x, pos.y, s.batterColor, 8, { speed: 60 });
-          if (s.slots.every(sl => sl.filled)) this._completeStep(1.0);
+          this._spawnParticles(pos.x, pos.y, s.batterColor, 8, { speed: 55 });
+          if (s.slots.every(sl => sl.done)) { this._callout('🧁 Tous les moules sont remplis !'); this._completeStep(1.0); }
+          else this._callout('🥣 Reprends une cuillerée dans le bol !');
         }
       });
     }
@@ -2325,131 +2589,180 @@ button {
       const { cx, cy } = this._layout();
       let hit = false;
       s.spots.forEach(sp => {
-        if (Math.hypot(x - (cx + sp.ox), y - (cy + sp.oy)) < 44) { sp.caramel = Math.min(1, sp.caramel + power); hit = true; }
+        if (Math.hypot(x - (cx + sp.ox), y - (cy + 12 + sp.oy)) < 42) {
+          sp.caramel = Math.min(1, sp.caramel + power);
+          sp.bubble = 1;
+          hit = true;
+        }
       });
       if (hit) {
-        this._throttleSound(130, () => global.CozyAudio && global.CozyAudio.playTorch());
+        this._throttleSound(125, () => global.CozyAudio && global.CozyAudio.playTorch());
         this._spawnParticles(x, y, '#F5A63B', 2, { speed: 55, size: 3.5, gravity: -45 });
         const avg = s.spots.reduce((sum, sp) => sum + sp.caramel, 0) / s.spots.length;
-        if (avg >= 0.82) this._completeStep(1.0);
+        if (avg >= 0.80) { this._callout('🔥 Croûte caramel craquante !'); this._completeStep(1.0); }
       }
     }
 
-    _addPipeDot(x, y) {
+    _addPipePoint(x, y) {
       const s = this.stepState;
       const { cx, cy } = this._layout();
       const radius = Math.min(this.w, this.h) * 0.24;
-      if (Math.hypot(x - cx, y - cy) > radius) return;
-      s.lastDotX = x; s.lastDotY = y;
-      this.dishArtwork.pipingPoints.push({ nx: (x - cx) / radius, ny: (y - cy) / radius, color: s.frostingColor, id: s.frostingId, r: 12 + Math.random() * 4 });
-      this._throttleSound(95, () => global.CozyAudio && global.CozyAudio.playPipe());
-      if (this.dishArtwork.pipingPoints.length === 12) this._callout('✨ Trop joli !');
+      if (Math.hypot(x - cx, y - (cy + 12)) > radius) return;
+      const pts = s.currentStroke.points;
+      const nx = (x - cx) / radius, ny = (y - (cy + 12)) / radius;
+      if (pts.length) {
+        const last = pts[pts.length - 1];
+        if (Math.hypot((nx - last.nx) * radius, (ny - last.ny) * radius) < 6) return;
+      }
+      pts.push({ nx, ny });
+      this._throttleSound(85, () => global.CozyAudio && global.CozyAudio.playPipe());
+      const totalPts = this.dishArtwork.pipingStrokes.reduce((n, st) => n + st.points.length, 0);
+      if (totalPts === 18) this._callout('🎀 Superbe poche à douille !');
     }
 
-    _handleTopTap(x, y) {
+    _onTopDown(x, y) {
       const s = this.stepState;
-      const { cx, cy } = this._layout();
+      const { cx, cy, counterY } = this._layout();
 
-      // Si on est en mode Montage Boisson (Style Images 4 & 5 : bouteilles, pompes, glaçons !)
-      if (s.isDrinkMontage && s.hotZones && s.hotZones.length) {
+      if (s.isDrinkMontage && s.hotZones.length) {
         for (const z of s.hotZones) {
           if (x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h) {
             if (z.kind === 'ice') {
-              s.hasIce = true;
-              this.dishArtwork.layers.push({ kind: 'ice', color: '#DCEEF8', label: 'Glaçons' });
-              this._callout('❄️ Glaçons ajoutés !');
-              if (global.CozyAudio) global.CozyAudio.playPlop();
-              this._spawnParticles(cx, cy, '#E0F2FE', 8, { speed: 60 });
+              s.heldItem = { kind: 'ice', label: 'Glaçons', color: '#E0F2FE', x, y, tilt: 0 };
+              this._callout('❄️ Glisse les glaçons dans le verre !');
               return;
-            } else if (z.kind === 'milk') {
-              s.hasMilk = true;
-              this.dishArtwork.layers.push({ kind: 'milk', color: z.color, label: z.label });
-              this._callout('Ooh, des couches ! ✨');
-              if (global.CozyAudio) global.CozyAudio.playPour(false);
-              this._spawnParticles(cx, cy - 10, z.color, 9, { speed: 55 });
+            }
+            if (z.kind === 'milk') {
+              s.heldItem = { kind: 'milk', label: z.label, color: z.color, bottleCol: z.bottleCol, x, y, tilt: 0, poured: false };
+              this._callout(`🥛 Glisse la bouteille ${z.label} au-dessus du verre !`);
               return;
-            } else if (z.kind === 'syrup') {
-              s.hasSyrup = true;
+            }
+            if (z.kind === 'syrup') {
+              s.pumpPress[z.idx] = 1;
+              s.pourStream = { color: z.color, life: 1, x: cx + (Math.random() - 0.5) * 18, y: counterY - 120 };
               this.dishArtwork.layers.push({ kind: 'syrup', color: z.color, label: z.label });
-              this._callout(`🍯 Sirop ${z.label} !`);
+              this._addRipple(cx, counterY - 80, 34, z.color);
               if (global.CozyAudio) global.CozyAudio.playPlop();
-              this._spawnParticles(cx, cy - 20, z.color, 7, { speed: 50 });
+              this._callout(`🍯 Sirop ${z.label} pressé !`);
               return;
             }
           }
         }
       }
 
-      // Pose directe de garniture sur le plat / verre au centre
+      // Pose directe d'une garniture sur le plat / boisson
       const radius = Math.min(this.w, this.h) * 0.27;
-      if (Math.hypot(x - cx, y - cy) <= radius) {
+      if (Math.hypot(x - cx, y - (cy + 12)) <= radius) {
         const topObj = global.CozyData.TOPPINGS.find(t => t.id === s.selectedTopping) || global.CozyData.TOPPINGS[0];
-        this.dishArtwork.placedToppings.push({ nx: (x - cx) / radius, ny: (y - cy) / radius, id: topObj.id, emoji: topObj.emoji, color: topObj.color, rot: (Math.random() - 0.5) * 0.4 });
+        this.dishArtwork.placedToppings.push({ nx: (x - cx) / radius, ny: (y - (cy + 12)) / radius, id: topObj.id, emoji: topObj.emoji, color: topObj.color, rot: (Math.random() - 0.5) * 0.4 });
         if (global.CozyAudio) global.CozyAudio.playPlop();
         this._spawnParticles(x, y, topObj.color, 6, { speed: 50, size: 3.5 });
-        if (this.dishArtwork.placedToppings.length === 3) this._callout('🌟 Dressage magnifique !');
+        if (this.dishArtwork.placedToppings.length === 3) this._callout('🌟 Dressage de pro !');
       }
     }
 
     _advanceWrap(amount) {
       const s = this.stepState;
-      s.progress = Math.min(1, s.progress + amount);
-      this._throttleSound(180, () => global.CozyAudio && global.CozyAudio.playWrap());
-      if (s.progress >= 0.48 && s.stage === 0) { s.stage = 1; this._callout('🎀 Ruban noué !'); }
-      if (s.progress >= 1) this._completeStep(1.0);
+      if (s.stage === 0) {
+        s.flapFold = Math.min(1, s.flapFold + amount * 1.4);
+        this._throttleSound(160, () => global.CozyAudio && global.CozyAudio.playWrap());
+        if (s.flapFold >= 1) { s.stage = 1; this._callout('🎀 Glisse pour nouer le ruban !'); }
+      } else if (s.stage === 1) {
+        s.ribbonTie = Math.min(1, s.ribbonTie + amount * 1.5);
+        this._throttleSound(160, () => global.CozyAudio && global.CozyAudio.playWrap());
+        if (s.ribbonTie >= 1) { s.stage = 2; this._callout('✨ Glisse vers le haut pour servir !'); }
+      } else {
+        s.slideUp = Math.min(1, s.slideUp + amount * 1.8);
+        if (s.slideUp >= 1) this._completeStep(1.0);
+      }
     }
 
+    // =========================================================================
+    // SIMULATION PHYSIQUE 60 FPS
+    // =========================================================================
     _update(dt) {
       const s = this.stepState;
+      const { cx, counterY } = this._layout();
+
       if (s && !s._completed) {
-        if (s.type === 'pour') {
-          if (s.pouring) {
-            s.tilt = Math.min(1, s.tilt + dt * 5);
-            s.fill = Math.min(1.05, s.fill + dt * 0.45);
-            this._throttleSound(125, () => global.CozyAudio && global.CozyAudio.playPour(s.isPowder));
-            if (s.fill >= 0.94) { s.pouring = false; this._callout('✨ Parfait !'); this._completeStep(1.0); }
-          } else s.tilt = Math.max(0, s.tilt - dt * 5);
+        if (s.type === 'chop') {
+          s.slices.forEach(sl => {
+            if (sl.cut) {
+              sl.sepX += sl.vx * dt; sl.sepY += sl.vy * dt;
+              sl.vx *= 0.88; sl.vy *= 0.88;
+              sl.rot = lerp(sl.rot, -0.22, dt * 6);
+            }
+          });
+          s.slashTrail.forEach(pt => { pt.life -= dt * 5; });
+          s.slashTrail = s.slashTrail.filter(pt => pt.life > 0);
+        } else if (s.type === 'crack') {
+          s.yolks.forEach(yk => { yk.wobble = Math.max(0, yk.wobble - dt * 3.5); });
+          s.fallingShells.forEach(sh => { sh.x += sh.vx * dt; sh.y += sh.vy * dt; sh.vy += 320 * dt; sh.rot += sh.vr * dt; sh.life -= dt * 1.5; });
+          s.fallingShells = s.fallingShells.filter(sh => sh.life > 0);
+        } else if (s.type === 'pour') {
+          if (s.phase === 'kettle' && s.pouring && s.draggingKettle) {
+            s.tilt = Math.min(1, s.tilt + dt * 5.5);
+            s.fill = Math.min(1.04, s.fill + dt * 0.42);
+            this._throttleSound(120, () => global.CozyAudio && global.CozyAudio.playPour(false));
+            if (Math.random() < 0.35) this._addRipple(cx + 8, counterY - 52, 34, 'rgba(255,255,255,0.65)');
+            if (Math.random() < 0.4) this._spawnParticles(cx, counterY - 62, 'rgba(255,255,255,0.6)', 1, { speed: 24, size: 6, gravity: -40, steam: true });
+            if (s.fill >= 0.93) { s.pouring = false; s.draggingKettle = false; this._callout('✨ Dosage parfait !'); this._completeStep(1.0); }
+          } else {
+            s.tilt = Math.max(0, s.tilt - dt * 5);
+          }
+        } else if (s.type === 'mix') {
+          s.speed *= 0.92;
+        } else if (s.type === 'saute') {
+          s.panX *= Math.max(0, 1 - dt * 6); s.panY *= Math.max(0, 1 - dt * 6);
+          s.items.forEach(it => {
+            it.z += it.vz * dt;
+            if (it.z > 0) it.vz -= 260 * dt;
+            if (it.z < 0) { it.z = 0; it.vz = 0; }
+          });
         } else if (s.type === 'bake' && s.phase === 'baking') {
-          s.cook = Math.min(1.04, s.cook + dt * 0.145);
-          this._throttleSound(420, () => global.CozyAudio && global.CozyAudio.playSizzle());
+          s.doorClose = Math.min(1, s.doorClose + dt * 4);
+          s.cook = Math.min(1.04, s.cook + dt * 0.14);
+          this._throttleSound(400, () => global.CozyAudio && global.CozyAudio.playSizzle());
           if (!s.dinged && s.cook >= s.goldMin) { s.dinged = true; this._callout('🔔 Doré parfait ! Sors la plaque !'); if (global.CozyAudio) global.CozyAudio.playOvenDing(); }
           if (s.cook >= 1.03) this._pullFromOven();
         } else if (s.type === 'blend' && s.blending) {
-          s.spin += dt * 18;
+          s.spin += dt * 20;
           s.progress = Math.min(1, s.progress + dt * 0.36);
-          this._throttleSound(140, () => global.CozyAudio && global.CozyAudio.playBlend());
+          this._throttleSound(135, () => global.CozyAudio && global.CozyAudio.playBlend());
           if (s.progress >= 1) { s.blending = false; this._completeStep(1.0); }
-        } else if (s.type === 'saute') {
-          s.panX *= Math.max(0, 1 - dt * 6);
-          s.panY *= Math.max(0, 1 - dt * 6);
-          s.items.forEach(it => { it.hop = Math.max(0, it.hop - dt * 28); });
-        } else if (s.type === 'chop') {
-          s.slashTrail.forEach(pt => { pt.life -= dt * 4.5; });
-          s.slashTrail = s.slashTrail.filter(pt => pt.life > 0);
+        } else if (s.type === 'top') {
+          s.pumpPress = s.pumpPress.map(v => Math.max(0, v - dt * 5));
+          if (s.pourStream) { s.pourStream.life -= dt * 2.2; if (s.pourStream.life <= 0) s.pourStream = null; }
+          this.dishArtwork.iceCubes.forEach(ic => {
+            if (ic.y < 0) { ic.vy += 420 * dt; ic.y = Math.min(0, ic.y + ic.vy * dt); }
+          });
         }
       }
 
+      for (let i = this.ripples.length - 1; i >= 0; i--) {
+        const rp = this.ripples[i];
+        rp.r += (rp.maxR - rp.r) * dt * 6;
+        rp.life -= dt * 2.4;
+        if (rp.life <= 0) this.ripples.splice(i, 1);
+      }
       for (let i = this.particles.length - 1; i >= 0; i--) {
         const p = this.particles[i];
-        p.x += p.vx * dt; p.y += p.vy * dt; p.vy += p.gravity * dt; p.life -= p.decay * dt;
+        p.x += p.vx * dt; p.y += p.vy * dt; p.vy += p.gravity * dt; p.life -= p.decay * dt; p.rot += dt * 5;
         if (p.life <= 0) this.particles.splice(i, 1);
       }
     }
 
     // =========================================================================
-    // DÉCOR PLEIN ÉCRAN STYLE MATCHA CAFÉ (CARRELAGE MÉTRO + COMPTOIR RAYÉ)
+    // DÉCOR PLEIN ÉCRAN (STYLE MATCHA CAFÉ)
     // =========================================================================
+    _rr(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+
     _drawStudioBackground(ctx, counterY) {
       const w = this.w, h = this.h;
-      const wallBg = this.options.wallHex || '#FDF8EE';
-      const stripe1 = this.options.counterHex1 || '#98BE6F';
-      const stripe2 = this.options.counterHex2 || '#84AA5B';
-
-      // 1. Mur crème en haut
-      ctx.fillStyle = wallBg;
+      ctx.fillStyle = this.options.wallHex || '#FDF8EE';
       ctx.fillRect(0, 0, w, counterY);
 
-      // 2. Petite plante tombante au centre du plafond (signature Matcha Café !)
+      // Plante tombante
       ctx.save();
       ctx.strokeStyle = '#628246'; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.moveTo(w / 2, 0); ctx.lineTo(w / 2, 108); ctx.stroke();
@@ -2460,25 +2773,21 @@ button {
       }
       ctx.restore();
 
-      // 3. Étagères bois gauche & droite (sur écran ≥ 540px)
       if (w >= 540) {
         ctx.save();
         ctx.fillStyle = '#DFBF93'; ctx.strokeStyle = '#B89468'; ctx.lineWidth = 2;
         this._rr(ctx, 22, counterY - 175, 165, 10, 5); ctx.fill(); ctx.stroke();
         this._rr(ctx, w - 210, counterY - 175, 150, 10, 5); ctx.fill(); ctx.stroke();
-        // Petits pots décoratifs sur l'étagère gauche
         ctx.fillStyle = '#89AF5E'; this._rr(ctx, 110, counterY - 214, 30, 38, 6); ctx.fill();
         ctx.fillStyle = '#E8738E'; this._rr(ctx, 148, counterY - 196, 20, 20, 4); ctx.fill();
         ctx.fillStyle = '#7AA252'; ctx.beginPath(); ctx.arc(158, counterY - 204, 12, Math.PI, 0); ctx.fill();
         ctx.restore();
       }
 
-      // 4. Crédence carrelage métro blanc
       const tileTop = Math.round(counterY - Math.min(138, h * 0.22));
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, tileTop, w, counterY - tileTop);
-      ctx.strokeStyle = 'rgba(170, 160, 148, 0.35)';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(170, 160, 148, 0.35)'; ctx.lineWidth = 1.5;
       for (let ty = tileTop; ty < counterY; ty += 18) {
         ctx.beginPath(); ctx.moveTo(0, ty); ctx.lineTo(w, ty); ctx.stroke();
         const offset = ((ty - tileTop) / 18) % 2 === 0 ? 0 : 22;
@@ -2486,30 +2795,19 @@ button {
           ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(tx, Math.min(counterY, ty + 18)); ctx.stroke();
         }
       }
-      // Baguette bois au-dessus du carrelage
-      ctx.fillStyle = '#DFBF93';
-      ctx.fillRect(0, tileTop - 5, w, 6);
+      ctx.fillStyle = '#DFBF93'; ctx.fillRect(0, tileTop - 5, w, 6);
 
-      // 5. Rebord bois clair du comptoir
-      ctx.fillStyle = '#E5C69A';
-      ctx.fillRect(0, counterY, w, 15);
+      ctx.fillStyle = '#E5C69A'; ctx.fillRect(0, counterY, w, 15);
       ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
       ctx.beginPath(); ctx.moveTo(0, counterY); ctx.lineTo(w, counterY); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(0, counterY + 15); ctx.lineTo(w, counterY + 15); ctx.stroke();
 
-      // 6. Panneau vertical rayé vert sauge / rose / bois
-      ctx.fillStyle = stripe1;
+      ctx.fillStyle = this.options.counterHex1 || '#98BE6F';
       ctx.fillRect(0, counterY + 15, w, h - (counterY + 15));
-      ctx.fillStyle = stripe2;
-      for (let sx = 0; sx < w; sx += 20) {
-        ctx.fillRect(sx + 13, counterY + 15, 7, h - (counterY + 15));
-      }
-      // Plinthe basse
-      ctx.fillStyle = 'rgba(54, 70, 38, 0.55)';
-      ctx.fillRect(0, h - 18, w, 18);
+      ctx.fillStyle = this.options.counterHex2 || '#84AA5B';
+      for (let sx = 0; sx < w; sx += 20) ctx.fillRect(sx + 13, counterY + 15, 7, h - (counterY + 15));
+      ctx.fillStyle = 'rgba(54, 70, 38, 0.55)'; ctx.fillRect(0, h - 18, w, 18);
     }
-
-    _rr(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
 
     _render(time) {
       const ctx = this.ctx;
@@ -2521,7 +2819,7 @@ button {
 
       if (s.type === 'chop') this._drawChop(ctx, cx, cy, time);
       else if (s.type === 'peel') this._drawPeel(ctx, cx, cy, time);
-      else if (s.type === 'crack') this._drawCrack(ctx, cx, cy);
+      else if (s.type === 'crack') this._drawCrack(ctx, cx, cy, counterY);
       else if (s.type === 'pour') this._drawPour(ctx, cx, cy, counterY, time);
       else if (s.type === 'mix') this._drawMix(ctx, cx, cy);
       else if (s.type === 'knead') this._drawKnead(ctx, cx, cy);
@@ -2532,130 +2830,291 @@ button {
       else if (s.type === 'froth') this._drawFroth(ctx, cx, cy, time);
       else if (s.type === 'torch') this._drawTorch(ctx, cx, cy, time);
       else if (s.type === 'pipe') this._drawPipe(ctx, cx, cy);
-      else if (s.type === 'top') this._drawTop(ctx, cx, cy, counterY);
+      else if (s.type === 'top') this._drawTop(ctx, cx, cy, counterY, time);
       else if (s.type === 'wrap') this._drawWrap(ctx, cx, cy);
 
+      // Ondes liquides
+      this.ripples.forEach(rp => {
+        ctx.save(); ctx.globalAlpha = rp.life;
+        ctx.strokeStyle = rp.color; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(rp.x, rp.y, rp.r, rp.r * 0.36, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      });
+
+      // Particules
       this.particles.forEach(p => {
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.save(); ctx.globalAlpha = Math.max(0, p.steam ? p.life * 0.55 : p.life);
         ctx.fillStyle = p.color;
         ctx.beginPath();
         if (p.star) {
           ctx.translate(p.x, p.y);
           for (let i = 0; i < 4; i++) { ctx.rotate(Math.PI / 2); ctx.lineTo(0, -p.r * 1.8); ctx.lineTo(p.r * 0.45, -p.r * 0.45); }
           ctx.closePath();
+        } else if (p.curl) {
+          ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+          ctx.ellipse(0, 0, p.r * 1.8, p.r * 0.6, 0, 0, Math.PI * 2);
         } else ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
+        ctx.fill(); ctx.restore();
       });
     }
 
-    // === VERSER STYLE MATCHA CAFÉ (BOUILLOIRE 80°C + JAUGE VERTICALE DROITE + POTS GAUCHE) ===
+    // =========================================================================
+    // 1. DÉCOUPE RÉALISTE (VRAIS ALIMENTS + TRANCHES QUI SE SÉPARENT)
+    // =========================================================================
+    _drawChop(ctx, cx, cy, time) {
+      const s = this.stepState;
+      const bw = Math.min(this.w * 0.70, 360), bh = 166;
+      ctx.save();
+      // Planche chêne avec poignée et veines
+      ctx.fillStyle = 'rgba(78, 56, 46, 0.16)';
+      this._rr(ctx, cx - bw / 2 + 5, cy - bh / 2 + 24, bw, bh, 20); ctx.fill();
+      ctx.fillStyle = '#E8CAA1'; ctx.strokeStyle = INK; ctx.lineWidth = 3;
+      this._rr(ctx, cx - bw / 2, cy - bh / 2 + 16, bw, bh, 20); ctx.fill(); ctx.stroke();
+
+      const startX = cx - bw * 0.36, spacing = (bw * 0.72) / (s.cutsTotal - 1);
+      for (let i = 0; i < s.cutsTotal; i++) {
+        const sl = s.slices[i];
+        const px = startX + i * spacing + sl.sepX;
+        const py = cy + 16 + sl.sepY;
+
+        ctx.save(); ctx.translate(px, py); ctx.rotate(sl.rot);
+        if (s.foodKind === 'choco') {
+          ctx.fillStyle = '#5D3726'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
+          this._rr(ctx, -20, -28, 40, 56, 5); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#754935'; this._rr(ctx, -14, -22, 28, 19, 3); ctx.fill();
+          this._rr(ctx, -14, 3, 28, 19, 3); ctx.fill();
+        } else if (s.foodKind === 'avocado') {
+          ctx.fillStyle = '#4B6B3B'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.ellipse(0, 0, 22, 32, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#A8CF74'; ctx.beginPath(); ctx.ellipse(0, 0, 17, 26, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#D9E8A5'; ctx.beginPath(); ctx.ellipse(0, 2, 9, 14, 0, 0, Math.PI * 2); ctx.fill();
+        } else if (s.foodKind === 'salmon') {
+          ctx.fillStyle = '#EE9274'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
+          this._rr(ctx, -21, -28, 42, 56, 10); ctx.fill(); ctx.stroke();
+          ctx.strokeStyle = 'rgba(255,245,235,0.65)'; ctx.lineWidth = 2.5;
+          for (let k = -18; k <= 18; k += 12) { ctx.beginPath(); ctx.moveTo(-16, k); ctx.lineTo(16, k + 8); ctx.stroke(); }
+        } else {
+          // Fraise / tomate réaliste avec chair claire & graines
+          ctx.fillStyle = '#E04B5B'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.ellipse(0, 2, 22, 28, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#F7A8B0'; ctx.beginPath(); ctx.ellipse(0, 3, 12, 16, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#6B9952'; ctx.beginPath(); ctx.moveTo(-11, -24); ctx.lineTo(0, -16); ctx.lineTo(11, -24); ctx.lineTo(0, -29); ctx.closePath(); ctx.fill();
+        }
+        ctx.restore();
+
+        if (!sl.cut) {
+          ctx.strokeStyle = `rgba(255,252,240,${0.75 + Math.sin(time * 6) * 0.25})`; ctx.lineWidth = 3; ctx.setLineDash([6, 5]);
+          ctx.beginPath(); ctx.moveTo(startX + i * spacing, cy - 34); ctx.lineTo(startX + i * spacing, cy + 64); ctx.stroke(); ctx.setLineDash([]);
+        }
+      }
+
+      // Traînée + couteau de chef réaliste
+      if (s.slashTrail.length > 1) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+        ctx.beginPath(); s.slashTrail.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.stroke();
+      }
+      ctx.save(); ctx.translate(s.knifeX, s.knifeY); ctx.rotate(s.knifeAngle);
+      ctx.fillStyle = '#EEF2F5'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(-48, -6); ctx.lineTo(24, -12); ctx.quadraticCurveTo(42, 4, 20, 16); ctx.lineTo(-48, 11); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#FFF'; ctx.globalAlpha = 0.55; ctx.fillRect(-40, -6, 54, 4); ctx.globalAlpha = 1;
+      ctx.fillStyle = '#754C32'; this._rr(ctx, -90, -8, 44, 18, 7); ctx.fill(); ctx.stroke();
+      ctx.restore(); ctx.restore();
+    }
+
+    // =========================================================================
+    // 2. CASSER DES ŒUFS RÉALISTE (BOÎTE À ŒUFS -> TOQUER REBORD -> OUVRIR)
+    // =========================================================================
+    _drawCrack(ctx, cx, cy, counterY) {
+      const s = this.stepState;
+      const r = 82;
+      ctx.save();
+
+      // Boîte à œufs en carton à gauche
+      ctx.fillStyle = '#DECBB2'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
+      this._rr(ctx, s.cartonX - 28, counterY - 122, 102, 108, 12); ctx.fill(); ctx.stroke();
+
+      // Bol céramique
+      ctx.fillStyle = '#FFF9F0'; ctx.strokeStyle = INK; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.arc(cx, cy + 16, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#F5EBDC'; ctx.beginPath(); ctx.arc(cx, cy + 16, r - 11, 0, Math.PI * 2); ctx.fill();
+
+      // Blanc + jaunes brillants avec léger rebond
+      s.yolks.forEach(yk => {
+        const sc = 1 + Math.sin(yk.wobble * 16) * yk.wobble * 0.14;
+        ctx.save(); ctx.translate(yk.x, yk.y); ctx.scale(sc, 2 - sc);
+        ctx.fillStyle = 'rgba(255,252,240,0.9)'; ctx.beginPath(); ctx.ellipse(0, 0, 34, 25, 0.2, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#F5B832'; ctx.strokeStyle = '#C9891E'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(0, 0, yk.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = 'rgba(255,255,255,0.65)'; ctx.beginPath(); ctx.ellipse(-5, -5, 5, 3, -0.5, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      });
+
+      // Demi-coquilles qui s'écartent en l'air
+      s.fallingShells.forEach(sh => {
+        ctx.save(); ctx.globalAlpha = sh.life; ctx.translate(sh.x, sh.y); ctx.rotate(sh.rot);
+        ctx.fillStyle = '#F6E2CA'; ctx.strokeStyle = INK; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(0, 0, 18, 0, Math.PI); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.restore();
+      });
+
+      // Œufs entiers ou fêlés (ligne zigzag visible !)
+      s.eggs.forEach(egg => {
+        if (egg.stage === 2) return;
+        ctx.save(); ctx.translate(egg.x, egg.y);
+        ctx.fillStyle = '#F6E2CA'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.ellipse(0, 0, 21, 28, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.beginPath(); ctx.ellipse(-6, -8, 4, 8, -0.3, 0, Math.PI * 2); ctx.fill();
+        if (egg.stage === 1) {
+          ctx.strokeStyle = '#4E382E'; ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.moveTo(-18, -2); ctx.lineTo(-7, 5); ctx.lineTo(1, -4); ctx.lineTo(9, 4); ctx.lineTo(18, -1); ctx.stroke();
+        }
+        ctx.restore();
+      });
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 3. VERSER RÉALISTE : PRENDRE LA CUILLÈRE DU POT -> GLISSER LA BOUILLOIRE 80°C
+    // =========================================================================
     _drawPour(ctx, cx, cy, counterY, time) {
       const s = this.stepState;
       ctx.save();
 
-      // 2 jolis pots étiquetés à gauche (comme MATCHA / HOJICHA sur l'image 2 !)
-      if (this.w >= 480) {
-        const jx = Math.max(36, cx - 250);
-        const jy = counterY - 82;
-        const drawJar = (x, col, lbl) => {
-          ctx.fillStyle = col; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
-          this._rr(ctx, x, jy, 64, 78, 12); ctx.fill(); ctx.stroke();
-          ctx.fillStyle = '#E2E8F0';
-          this._rr(ctx, x - 2, jy - 6, 68, 13, 6); ctx.fill(); ctx.stroke();
-          ctx.fillStyle = '#FFFBF2'; ctx.strokeStyle = '#C8B6A0'; ctx.lineWidth = 1.5;
-          this._rr(ctx, x + 4, counterY + 2, 56, 17, 8); ctx.fill(); ctx.stroke();
-          ctx.fillStyle = INK; ctx.font = 'bold 9.5px sans-serif'; ctx.textAlign = 'center';
-          ctx.fillText(lbl, x + 32, counterY + 14);
-        };
-        drawJar(jx, '#87AB5E', this.recipe.cat === 'boissons' ? 'MATCHA' : 'FARINE');
-        drawJar(jx + 76, '#A67352', this.recipe.cat === 'boissons' ? 'CACAO' : 'SUCRE');
-      }
+      // Pot d'ingrédient à gauche
+      const jx = s.jarX, jy = counterY - 82;
+      ctx.fillStyle = this.recipe.cat === 'boissons' ? '#87AB5E' : '#DFBC8C'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
+      this._rr(ctx, jx, jy, 68, 80, 12); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#E2E8F0'; this._rr(ctx, jx - 2, jy - 6, 72, 13, 6); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#FFFBF2'; ctx.strokeStyle = '#C8B6A0'; ctx.lineWidth = 1.5;
+      this._rr(ctx, jx + 4, counterY + 2, 60, 17, 8); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = INK; ctx.font = 'bold 9.5px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(this.recipe.cat === 'boissons' ? 'MATCHA' : 'FARINE', jx + 34, counterY + 14);
 
-      // Bol céramique crème au centre posé sur le comptoir
-      const bowlY = counterY - 48;
+      // Bol céramique au centre
+      const bowlY = counterY - 46;
       ctx.fillStyle = '#F7EFE1'; ctx.strokeStyle = INK; ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(cx, bowlY - 6, 76, 0, Math.PI);
-      ctx.closePath();
-      ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#E5D5BE';
-      ctx.beginPath(); ctx.ellipse(cx, bowlY - 6, 76, 18, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx, bowlY - 6, 76, 0, Math.PI); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#E5D5BE'; ctx.beginPath(); ctx.ellipse(cx, bowlY - 6, 76, 18, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
-      // Liquide qui monte dans le bol
-      ctx.fillStyle = s.color;
-      ctx.beginPath();
-      ctx.ellipse(cx, bowlY - 4, 64 * (0.4 + 0.6 * Math.min(1, s.fill)), 13, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Filet d'eau / lait quand on maintient le doigt
-      if (s.pouring) {
-        ctx.fillStyle = s.isPowder ? '#FAF3E6' : 'rgba(210, 238, 250, 0.85)';
-        this._rr(ctx, cx + 18 + Math.sin(time * 22) * 1.5, bowlY - 94, 9, 92, 4);
+      // Petit tas de poudre déposé par la cuillère
+      if (s.powderHeap > 0) {
+        ctx.fillStyle = s.color;
+        ctx.beginPath();
+        ctx.ellipse(cx, bowlY - 4, 34 + s.fill * 32, 9 + s.fill * 5, 0, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // Bouilloire blanche 80°C avec manche bois (exactement comme Image 2 !)
+      // Cuillère en bambou / bois à glisser du pot au bol (Phase 1)
+      if (s.phase === 'scoop') {
+        ctx.save(); ctx.translate(s.scoopX, s.scoopY);
+        ctx.strokeStyle = '#B88454'; ctx.lineWidth = 7; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(44, -28); ctx.stroke();
+        ctx.fillStyle = '#E0B98C'; ctx.strokeStyle = INK; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(0, 2, 16, 10, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = s.color; ctx.beginPath(); ctx.arc(0, -1, 10, Math.PI, 0); ctx.fill();
+        ctx.restore();
+
+        // Flèche guide pointillée du pot vers le bol
+        ctx.strokeStyle = 'rgba(137, 175, 94, 0.75)'; ctx.lineWidth = 3; ctx.setLineDash([7, 6]);
+        ctx.beginPath(); ctx.moveTo(jx + 68, jy - 10); ctx.quadraticCurveTo((jx + cx) / 2, jy - 65, cx, bowlY - 36); ctx.stroke(); ctx.setLineDash([]);
+      }
+
+      // Filet d'eau 80°C animé quand on tient la bouilloire au-dessus du bol
+      if (s.phase === 'kettle' && s.pouring) {
+        ctx.fillStyle = 'rgba(204, 236, 250, 0.88)';
+        this._rr(ctx, s.kettleX - 68 + Math.sin(time * 24) * 1.5, s.kettleY + 4, 8, Math.max(20, bowlY - s.kettleY - 4), 4);
+        ctx.fill();
+      }
+
+      // Bouilloire blanche 80°C qu'on déplace réellement avec le doigt !
       ctx.save();
-      ctx.translate(cx + 96, bowlY - 104);
-      ctx.rotate(-0.14 - s.tilt * 0.45);
-      // Bec verseur
+      ctx.translate(s.kettleX, s.kettleY);
+      ctx.rotate(-0.1 - s.tilt * 0.48);
       ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.fillStyle = '#FFFDF9';
       ctx.beginPath(); ctx.moveTo(-36, 4); ctx.lineTo(-74, -14); ctx.lineTo(-70, -4); ctx.lineTo(-36, 14); ctx.closePath(); ctx.fill(); ctx.stroke();
-      // Manche bois
       ctx.strokeStyle = '#B88454'; ctx.lineWidth = 8; ctx.lineCap = 'round';
       ctx.beginPath(); ctx.arc(32, -8, 24, -1.2, 1.1); ctx.stroke();
-      // Corps bouilloire
       ctx.fillStyle = '#FFFDF9'; ctx.strokeStyle = INK; ctx.lineWidth = 3;
       this._rr(ctx, -38, -32, 76, 62, 18); ctx.fill(); ctx.stroke();
-      // Base sombre + badge 80°C
       ctx.fillStyle = '#4A3931'; this._rr(ctx, -40, 24, 80, 12, 6); ctx.fill();
       this._rr(ctx, -20, -10, 40, 18, 9); ctx.fill();
-      ctx.fillStyle = '#FFF'; ctx.font = 'bold 10.5px sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText('80°C', 0, 3);
+      ctx.fillStyle = '#FFF'; ctx.font = 'bold 10.5px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('80°C', 0, 3);
       ctx.restore();
 
-      // Jauge verticale transparente à droite avec flèches vertes (Image 2 !)
-      const gx = Math.min(this.w - 48, cx + 225);
-      const gy = counterY - 126, gh = 114, gw = 26;
+      // Jauge verticale à droite avec flèches vertes
+      const gx = Math.min(this.w - 46, cx + 215), gy = counterY - 126, gh = 114, gw = 26;
       ctx.fillStyle = '#FFFBF2'; ctx.strokeStyle = '#C9B8A3'; ctx.lineWidth = 2.5;
       this._rr(ctx, gx, gy, gw, gh, 9); ctx.fill(); ctx.stroke();
-
       const fillH = Math.min(1, s.fill) * (gh - 8);
-      ctx.fillStyle = '#8CCAE6';
-      this._rr(ctx, gx + 4, gy + gh - 4 - fillH, gw - 8, fillH, 5); ctx.fill();
-
-      // Ligne verte + petits triangles cibles
-      const targetY = gy + gh - 4 - s.sweetMin * (gh - 8);
-      ctx.strokeStyle = '#6FA34D'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(gx - 2, targetY); ctx.lineTo(gx + gw + 2, targetY); ctx.stroke();
+      ctx.fillStyle = '#8CCAE6'; this._rr(ctx, gx + 4, gy + gh - 4 - fillH, gw - 8, fillH, 5); ctx.fill();
+      const ty = gy + gh - 4 - s.sweetMin * (gh - 8);
+      ctx.strokeStyle = '#6FA34D'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(gx - 2, ty); ctx.lineTo(gx + gw + 2, ty); ctx.stroke();
       ctx.fillStyle = '#6FA34D';
-      ctx.beginPath(); ctx.moveTo(gx - 10, targetY - 5); ctx.lineTo(gx - 2, targetY); ctx.lineTo(gx - 10, targetY + 5); ctx.fill();
-      ctx.beginPath(); ctx.moveTo(gx + gw + 10, targetY - 5); ctx.lineTo(gx + gw + 2, targetY); ctx.lineTo(gx + gw + 10, targetY + 5); ctx.fill();
-
-      ctx.fillStyle = INK; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText('dosage', gx + gw / 2, counterY + 14);
+      ctx.beginPath(); ctx.moveTo(gx - 10, ty - 5); ctx.lineTo(gx - 2, ty); ctx.lineTo(gx - 10, ty + 5); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(gx + gw + 10, ty - 5); ctx.lineTo(gx + gw + 2, ty); ctx.lineTo(gx + gw + 10, ty + 5); ctx.fill();
+      ctx.fillStyle = INK; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('dosage', gx + gw / 2, counterY + 14);
       ctx.restore();
     }
 
-    // === MONTAGE BOISSON (IMAGES 4 & 5) OU DRESSAGE PLAT ===
-    _drawTop(ctx, cx, cy, counterY) {
+    // =========================================================================
+    // 4. MÉLANGER RÉALISTE (INGRÉDIENTS QUI S'ÉMULSIONNENT + MOUSSE)
+    // =========================================================================
+    _drawMix(ctx, cx, cy) {
       const s = this.stepState;
-      if (!s.isDrinkMontage) {
-        this._drawDishTopDown(ctx, cx, cy);
-        return;
+      const r = 88;
+      ctx.save();
+      ctx.fillStyle = '#FFF9F0'; ctx.strokeStyle = INK; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.arc(cx, cy + 12, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = lerpColor('#FAF4E8', s.batterColor, s.progress);
+      ctx.beginPath(); ctx.arc(cx, cy + 12, r - 11, 0, Math.PI * 2); ctx.fill();
+
+      // Rubans & grumeaux d'ingrédients qui tourbillonnent et fondent dans la pâte !
+      ctx.save(); ctx.translate(cx, cy + 12); ctx.rotate(s.angle);
+      s.chunks.forEach(ch => {
+        ctx.globalAlpha = Math.max(0.08, 1 - s.progress * 1.1);
+        ctx.fillStyle = ch.col;
+        const rad = ch.rad * (1 - s.progress * 0.45);
+        ctx.beginPath();
+        ctx.ellipse(Math.cos(ch.ang) * rad, Math.sin(ch.ang) * rad, ch.size * (1 + s.progress * 0.8), ch.size * (1 - s.progress * 0.5), ch.ang, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.globalAlpha = 0.6;
+      ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+      for (let k = 0; k < 3; k++) { ctx.rotate((Math.PI * 2) / 3); ctx.beginPath(); ctx.arc(0, 0, r * 0.56, 0, 1.35); ctx.stroke(); }
+      ctx.restore();
+
+      // Micro-bulles de mousse sur le bord quand on fouette vite
+      if (s.foam > 0.2) {
+        ctx.fillStyle = 'rgba(255,255,255,0.65)';
+        for (let b = 0; b < 10; b++) {
+          const ba = b * 0.63 + s.angle * 0.3;
+          ctx.beginPath(); ctx.arc(cx + Math.cos(ba) * (r - 22), cy + 12 + Math.sin(ba) * (r - 22), 3 + s.foam * 3, 0, Math.PI * 2); ctx.fill();
+        }
       }
 
-      // === COMPTOIR MONTAGE COMPLET (VERRES, GLAÇONS, 4 BOUTEILLES LAIT, 4 POMPES SIROP) ===
+      // Fouet détaillé tenu au doigt
+      ctx.strokeStyle = '#9BA7B0'; ctx.lineWidth = 2.5;
+      for (let i = -2; i <= 2; i++) {
+        ctx.beginPath(); ctx.ellipse(s.whiskX, s.whiskY, 16 - Math.abs(i) * 3, 18, i * 0.25, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.strokeStyle = '#B88454'; ctx.lineWidth = 10; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(s.whiskX + 6, s.whiskY - 12); ctx.lineTo(s.whiskX + 44, s.whiskY - 68); ctx.stroke();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 5. MONTAGE BOISSONS RÉALISTE (GLISSER & PENCHER LES BOUTEILLES, POMPES !)
+    // =========================================================================
+    _drawTop(ctx, cx, cy, counterY, time) {
+      const s = this.stepState;
+      if (!s.isDrinkMontage) { this._drawDishTopDown(ctx, cx, cy); return; }
+
       ctx.save();
       s.hotZones = [];
       const compact = this.w < 640;
 
-      // 1. Bac à glaçons à gauche (cliquable !)
-      const iceX = compact ? 16 : Math.max(30, cx - 265);
-      const iceY = counterY - 62;
-      const iceW = compact ? 68 : 92, iceH = 60;
+      // 1. Bac à glaçons à gauche
+      const iceX = compact ? 14 : Math.max(28, cx - 265), iceY = counterY - 62, iceW = compact ? 68 : 92, iceH = 60;
       ctx.fillStyle = '#CBD3D8'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
       this._rr(ctx, iceX, iceY, iceW, iceH, 10); ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#E8F5FC';
@@ -2665,43 +3124,52 @@ button {
       ctx.fillText('❄️ Glaçons', iceX + iceW / 2, counterY + 14);
       s.hotZones.push({ kind: 'ice', x: iceX - 4, y: iceY - 12, w: iceW + 8, h: iceH + 30 });
 
-      // 2. Grand verre transparent au centre qui se remplit par couches !
-      const gw = compact ? 92 : 112, gh = compact ? 132 : 156;
+      // 2. Grand verre transparent au centre + couches liquides + glaçons flottants
+      const gw = compact ? 92 : 114, gh = compact ? 132 : 158;
       const gx = cx - gw / 2, gy = counterY - gh - 4;
-      // Soucoupe bois
       ctx.fillStyle = '#DFCBB2'; ctx.strokeStyle = '#B89E7E'; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.ellipse(cx, counterY - 2, gw * 0.62, 10, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
-      // Corps du verre (clip)
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(gx, gy); ctx.lineTo(gx + gw, gy); ctx.lineTo(gx + gw - 12, gy + gh); ctx.lineTo(gx + 12, gy + gh); ctx.closePath();
-      ctx.fillStyle = 'rgba(232, 245, 252, 0.55)'; ctx.fill();
-      ctx.clip();
+      ctx.fillStyle = 'rgba(232, 245, 252, 0.52)'; ctx.fill(); ctx.clip();
 
-      // Couche de base de la boisson
-      const baseH = gh * 0.42;
-      ctx.fillStyle = this.recipe.color || '#98BE6F';
+      const baseH = gh * 0.40;
+      ctx.fillStyle = this.recipe.color || '#8FB564';
       ctx.fillRect(gx, gy + gh - baseH, gw, baseH);
 
-      // Couches ajoutées par le joueur (lait, sirop, glaçons !)
       let curTop = gy + gh - baseH;
       this.dishArtwork.layers.forEach(ly => {
-        if (ly.kind === 'ice') {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.72)'; ctx.strokeStyle = '#B4D6E8'; ctx.lineWidth = 1.5;
-          for (let i = 0; i < 3; i++) { this._rr(ctx, gx + 18 + i * 24, curTop - 16, 20, 18, 4); ctx.fill(); ctx.stroke(); }
-        } else {
-          const lh = 26;
-          curTop -= lh;
-          ctx.fillStyle = ly.color;
-          ctx.globalAlpha = 0.88;
-          ctx.fillRect(gx, curTop, gw, lh + 4);
-          ctx.globalAlpha = 1;
-        }
+        if (ly.kind === 'ice') return;
+        const lh = 26;
+        curTop -= lh;
+        const grad = ctx.createLinearGradient(0, curTop, 0, curTop + lh + 10);
+        grad.addColorStop(0, ly.color);
+        grad.addColorStop(1, 'rgba(255,255,255,0.25)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(gx, curTop, gw, lh + 8);
+      });
+
+      // Glaçons 3D translucides qui flottent en oscillant !
+      this.dishArtwork.iceCubes.forEach((ic, idx) => {
+        const bob = Math.sin(time * 3.5 + idx) * 2.5;
+        ctx.save(); ctx.translate(cx + ic.ox, curTop + 6 + ic.y + bob); ctx.rotate(ic.rot);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.72)'; ctx.strokeStyle = '#9BC6DD'; ctx.lineWidth = 1.8;
+        this._rr(ctx, -11, -10, 22, 20, 5); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.fillRect(-7, -6, 6, 4);
+        ctx.restore();
       });
       ctx.restore();
 
-      // Contour du verre + garnitures posées dedans
+      // Jet de sirop qui coule le long du verre quand on appuie sur une pompe
+      if (s.pourStream) {
+        ctx.save(); ctx.globalAlpha = s.pourStream.life;
+        ctx.strokeStyle = s.pourStream.color; ctx.lineWidth = 7; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(s.pourStream.x, gy - 12); ctx.lineTo(s.pourStream.x, counterY - 50); ctx.stroke();
+        ctx.restore();
+      }
+
       ctx.beginPath();
       ctx.moveTo(gx, gy); ctx.lineTo(gx + gw, gy); ctx.lineTo(gx + gw - 12, gy + gh); ctx.lineTo(gx + 12, gy + gh); ctx.closePath();
       ctx.strokeStyle = '#6C8492'; ctx.lineWidth = 3; ctx.stroke();
@@ -2712,7 +3180,7 @@ button {
         ctx.fillText(tp.emoji, cx + tp.nx * radius * 0.4, gy + 26 + tp.ny * 18);
       });
 
-      // 3. 4 Bouteilles de lait sur l'étagère droite (Entier, Avoine, Amande, Coco — Image 4 & 5 !)
+      // 3. 4 Bouteilles de lait (qu'on attrape & penche !)
       const milks = [
         { label: 'Entier', col: '#5F84D4', liquid: '#FFFDF7' },
         { label: 'Avoine', col: '#E5B24C', liquid: '#F6EBD4' },
@@ -2722,24 +3190,19 @@ button {
       const bw = compact ? 36 : 44, bh = compact ? 64 : 74, bgap = compact ? 4 : 7;
       const startMX = this.w - (milks.length * (bw + bgap)) - (compact ? 10 : 28);
       const shelfY = counterY - 122;
-
-      // Étagère bois sous les bouteilles
       ctx.fillStyle = '#D8B483'; ctx.strokeStyle = INK; ctx.lineWidth = 2;
       this._rr(ctx, startMX - 8, shelfY, milks.length * (bw + bgap) + 12, 9, 4); ctx.fill(); ctx.stroke();
 
       milks.forEach((m, i) => {
-        const bx = startMX + i * (bw + bgap);
-        const by = shelfY - bh;
-        ctx.fillStyle = '#FFFDF8'; ctx.strokeStyle = INK; ctx.lineWidth = 2;
-        this._rr(ctx, bx, by + 10, bw, bh - 10, 7); ctx.fill(); ctx.stroke();
-        ctx.fillStyle = '#4A3830'; this._rr(ctx, bx + bw * 0.3, by, bw * 0.4, 11, 3); ctx.fill();
-        ctx.fillStyle = m.col; ctx.fillRect(bx + 2, by + 24, bw - 4, bh * 0.45);
-        ctx.fillStyle = '#FFF'; ctx.font = `bold ${compact ? 8 : 9.5}px sans-serif`; ctx.textAlign = 'center';
-        ctx.fillText(m.label, bx + bw / 2, by + 44);
-        s.hotZones.push({ kind: 'milk', label: m.label, color: m.liquid, x: bx - 2, y: by - 4, w: bw + 4, h: bh + 8 });
+        const isHeld = s.heldItem && s.heldItem.kind === 'milk' && s.heldItem.label === m.label;
+        const bx = startMX + i * (bw + bgap), by = shelfY - bh;
+        if (!isHeld) {
+          this._drawMilkBottle(ctx, bx, by, bw, bh, m.col, m.label, compact);
+        }
+        s.hotZones.push({ kind: 'milk', label: m.label, color: m.liquid, bottleCol: m.col, x: bx - 2, y: by - 4, w: bw + 4, h: bh + 8 });
       });
 
-      // 4. 4 Pompes de sirop sur le comptoir à droite (Vanille, Miel, Sucre roux, Menthe — Image 4 & 5 !)
+      // 4. 4 Pompes de sirop qui s'enfoncent physiquement quand on appuie !
       const syrups = [
         { label: 'Vanille', col: '#F2DE9B' },
         { label: 'Miel', col: '#E8A845' },
@@ -2752,121 +3215,139 @@ button {
 
       syrups.forEach((sy, i) => {
         const sx = startSX + i * (sw + sgap);
-        // Pompe noire en haut
+        const press = (s.pumpPress[i] || 0) * 10;
         ctx.fillStyle = '#4A3931';
-        ctx.fillRect(sx + sw / 2 - 3, syTop - 16, 6, 16);
-        this._rr(ctx, sx + 2, syTop - 20, sw - 2, 7, 3); ctx.fill();
-        // Flacon verre + sirop
+        ctx.fillRect(sx + sw / 2 - 3, syTop - 16 + press, 6, 16 - press * 0.5);
+        this._rr(ctx, sx + 2, syTop - 20 + press, sw - 2, 7, 3); ctx.fill();
         ctx.fillStyle = '#FFFDF8'; ctx.strokeStyle = INK; ctx.lineWidth = 2;
         this._rr(ctx, sx, syTop, sw, sh, 7); ctx.fill(); ctx.stroke();
         ctx.fillStyle = sy.col; this._rr(ctx, sx + 4, syTop + 14, sw - 8, sh - 20, 4); ctx.fill();
-        // Étiquette sous le comptoir
         ctx.fillStyle = '#FFFBF2'; this._rr(ctx, sx - 4, counterY + 2, sw + 8, 16, 7); ctx.fill();
         ctx.fillStyle = INK; ctx.font = 'bold 8.5px sans-serif'; ctx.textAlign = 'center';
         ctx.fillText(sy.label, sx + sw / 2, counterY + 13);
-        s.hotZones.push({ kind: 'syrup', label: sy.label, color: sy.col, x: sx - 4, y: syTop - 22, w: sw + 8, h: sh + 38 });
+        s.hotZones.push({ kind: 'syrup', idx: i, label: sy.label, color: sy.col, x: sx - 4, y: syTop - 22, w: sw + 8, h: sh + 38 });
       });
 
+      // 5. Objet actuellement tenu & penché au bout du doigt !
+      if (s.heldItem) {
+        const h = s.heldItem;
+        ctx.save(); ctx.translate(h.x, h.y);
+        if (h.kind === 'milk') {
+          ctx.rotate(-0.15 - (h.tilt || 0) * 1.15);
+          this._drawMilkBottle(ctx, -bw / 2, -bh / 2, bw, bh, h.bottleCol, h.label, compact);
+        } else if (h.kind === 'ice') {
+          ctx.fillStyle = 'rgba(225,245,254,0.9)'; ctx.strokeStyle = '#6FA7C7'; ctx.lineWidth = 2;
+          this._rr(ctx, -18, -14, 18, 16, 4); ctx.fill(); ctx.stroke();
+          this._rr(ctx, 2, -8, 18, 16, 4); ctx.fill(); ctx.stroke();
+        }
+        ctx.restore();
+      }
       ctx.restore();
     }
 
-    // === AUTRES GESTES (STYLE LINE-ART CHALEUREUX SUR LE COMPTOIR ILLUSTRÉ) ===
-    _drawChop(ctx, cx, cy, time) {
-      const s = this.stepState;
-      const bw = Math.min(this.w * 0.68, 360), bh = 164;
-      ctx.save();
-      ctx.fillStyle = '#E8CAA1'; ctx.strokeStyle = INK; ctx.lineWidth = 3;
-      this._rr(ctx, cx - bw / 2, cy - bh / 2 + 18, bw, bh, 20); ctx.fill(); ctx.stroke();
-
-      const startX = cx - bw * 0.38, spacing = (bw * 0.76) / (s.cutsTotal - 1);
-      const col = this.getCurrentStep().itemColor || '#DE4E5E';
-      for (let i = 0; i < s.cutsTotal; i++) {
-        const px = startX + i * spacing;
-        const sliced = s.cutDone[i];
-        ctx.fillStyle = col; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.ellipse(px, cy + 16 - (sliced ? 5 : 0), 22, 32, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        if (!sliced) {
-          ctx.strokeStyle = `rgba(255,250,240,${0.75 + Math.sin(time * 6) * 0.25})`; ctx.lineWidth = 3; ctx.setLineDash([6, 5]);
-          ctx.beginPath(); ctx.moveTo(px, cy - 32); ctx.lineTo(px, cy + 62); ctx.stroke(); ctx.setLineDash([]);
-        } else {
-          ctx.fillStyle = '#5C7942'; ctx.font = 'bold 18px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('✓', px, cy + 66);
-        }
-      }
-      ctx.save(); ctx.translate(s.knifeX, s.knifeY); ctx.rotate(-0.45);
-      ctx.fillStyle = '#EEF2F5'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.moveTo(-46, -6); ctx.lineTo(22, -10); ctx.quadraticCurveTo(38, 2, 18, 14); ctx.lineTo(-46, 10); ctx.closePath(); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#7A5236'; this._rr(ctx, -84, -8, 40, 17, 7); ctx.fill(); ctx.stroke();
-      ctx.restore(); ctx.restore();
+    _drawMilkBottle(ctx, bx, by, bw, bh, col, label, compact) {
+      ctx.fillStyle = '#FFFDF8'; ctx.strokeStyle = INK; ctx.lineWidth = 2;
+      this._rr(ctx, bx, by + 10, bw, bh - 10, 7); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#4A3830'; this._rr(ctx, bx + bw * 0.3, by, bw * 0.4, 11, 3); ctx.fill();
+      ctx.fillStyle = col; ctx.fillRect(bx + 2, by + 24, bw - 4, bh * 0.45);
+      ctx.fillStyle = '#FFF'; ctx.font = `bold ${compact ? 8 : 9.5}px sans-serif`; ctx.textAlign = 'center';
+      ctx.fillText(label, bx + bw / 2, by + 44);
     }
 
+    // =========================================================================
+    // 6. POCHE À DOUILLE 3D CANNELÉE CONTINUE & DRESSAGE ASSIETTE
+    // =========================================================================
+    _drawDishTopDown(ctx, cx, cy) {
+      const radius = Math.min(this.w, this.h) * 0.24;
+      ctx.save();
+      ctx.fillStyle = 'rgba(78, 56, 46, 0.14)'; ctx.beginPath(); ctx.arc(cx + 4, cy + 18, radius + 20, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#FFFDF9'; ctx.strokeStyle = INK; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.arc(cx, cy + 12, radius + 18, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = this.recipe.color || '#DFA053';
+      ctx.beginPath(); ctx.arc(cx, cy + 12, radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+      if (this.recipe.id === 'donut') { ctx.fillStyle = '#FFFDF9'; ctx.beginPath(); ctx.arc(cx, cy + 12, radius * 0.32, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+      else if (this.recipe.id === 'pizza') { ctx.fillStyle = '#D95742'; ctx.beginPath(); ctx.arc(cx, cy + 12, radius * 0.84, 0, Math.PI * 2); ctx.fill(); }
+
+      // Rubans 3D continus de poche à douille avec ombre & reflet soyeux !
+      this.dishArtwork.pipingStrokes.forEach(st => {
+        if (!st.points.length) return;
+        ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        // Ombre portée du ruban
+        ctx.strokeStyle = 'rgba(78,56,46,0.18)'; ctx.lineWidth = 22;
+        ctx.beginPath();
+        st.points.forEach((p, i) => {
+          const px = cx + p.nx * radius + 2, py = cy + 12 + p.ny * radius + 4;
+          i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+        });
+        ctx.stroke();
+        // Crème principale
+        ctx.strokeStyle = st.color; ctx.lineWidth = 20;
+        ctx.beginPath();
+        st.points.forEach((p, i) => {
+          const px = cx + p.nx * radius, py = cy + 12 + p.ny * radius;
+          i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+        });
+        ctx.stroke();
+        // Reflet cannelé brillant au sommet du ruban
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 6;
+        ctx.beginPath();
+        st.points.forEach((p, i) => {
+          const px = cx + p.nx * radius - 3, py = cy + 12 + p.ny * radius - 3;
+          i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+        });
+        ctx.stroke();
+        ctx.restore();
+      });
+
+      this.dishArtwork.placedToppings.forEach(tp => {
+        ctx.font = '25px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(tp.emoji, cx + tp.nx * radius, cy + 12 + tp.ny * radius);
+      });
+      ctx.restore();
+    }
+
+    _drawPipe(ctx, cx, cy) {
+      this._drawDishTopDown(ctx, cx, cy);
+      const s = this.stepState;
+      ctx.save(); ctx.translate(s.bagX, s.bagY); ctx.rotate(-0.6);
+      ctx.fillStyle = '#FFF9F0'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(36, -68); ctx.lineTo(70, -44); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#CBD5E1'; ctx.beginPath(); ctx.moveTo(-2, 2); ctx.lineTo(8, -14); ctx.lineTo(16, -8); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = s.frostingColor; ctx.beginPath(); ctx.arc(-2, 2, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // AUTRES GESTES AMÉLIORÉS (ÉPLUCHER, ÉTALER, MOULER, POÊLE, FOUR, BLENDER, VAPEUR, CHALUMEAU, EMBALLAGE)
+    // =========================================================================
     _drawPeel(ctx, cx, cy, time) {
       const s = this.stepState;
       ctx.save();
       ctx.fillStyle = s.fleshColor; ctx.strokeStyle = INK; ctx.lineWidth = 3;
       ctx.beginPath(); ctx.ellipse(cx, cy + 10, 82, 74, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      for (let i = 0; i < s.stripsTotal; i++) {
-        if (s.peeled[i]) continue;
+      s.strips.forEach((st, i) => {
+        if (st.done) return;
         const sx = cx - 64 + i * 32;
+        const remH = Math.max(10, 134 * (1 - st.peeled));
+        const topY = cy - 58 + (134 - remH);
         ctx.fillStyle = s.skinColor; ctx.strokeStyle = INK; ctx.lineWidth = 2;
-        this._rr(ctx, sx - 13, cy - 58, 26, 134, 13); ctx.fill(); ctx.stroke();
+        this._rr(ctx, sx - 13, topY, 26, remH, 12); ctx.fill(); ctx.stroke();
         ctx.strokeStyle = `rgba(255,255,255,${0.7 + Math.sin(time * 5 + i) * 0.25})`; ctx.setLineDash([5, 5]);
-        ctx.beginPath(); ctx.moveTo(sx, cy - 46); ctx.lineTo(sx, cy + 64); ctx.stroke(); ctx.setLineDash([]);
-      }
+        ctx.beginPath(); ctx.moveTo(sx, topY + 6); ctx.lineTo(sx, cy + 66); ctx.stroke(); ctx.setLineDash([]);
+      });
       ctx.save(); ctx.translate(s.peelerX, s.peelerY);
       ctx.fillStyle = '#89AF5E'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
       this._rr(ctx, -10, 6, 20, 46, 9); ctx.fill(); ctx.stroke();
-      ctx.strokeStyle = '#B8C4CC'; ctx.lineWidth = 4;
-      this._rr(ctx, -17, -14, 34, 22, 6); ctx.stroke();
+      ctx.strokeStyle = '#B8C4CC'; ctx.lineWidth = 4; this._rr(ctx, -17, -14, 34, 22, 6); ctx.stroke();
       ctx.restore(); ctx.restore();
-    }
-
-    _drawCrack(ctx, cx, cy) {
-      const s = this.stepState;
-      const r = 82;
-      ctx.save();
-      ctx.fillStyle = '#FFF9F0'; ctx.strokeStyle = INK; ctx.lineWidth = 3.5;
-      ctx.beginPath(); ctx.arc(cx, cy + 16, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#F5EBDC'; ctx.beginPath(); ctx.arc(cx, cy + 16, r - 11, 0, Math.PI * 2); ctx.fill();
-      s.yolks.forEach(yk => {
-        ctx.fillStyle = 'rgba(255,252,240,0.88)'; ctx.beginPath(); ctx.ellipse(yk.x, yk.y + 12, 32, 24, 0.2, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#F4B638'; ctx.strokeStyle = '#C9891E'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(yk.x, yk.y + 12, yk.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      });
-      s.eggs.forEach(egg => {
-        if (egg.opened) return;
-        ctx.save(); ctx.translate(egg.x, egg.y);
-        ctx.fillStyle = '#F6E2CA'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.ellipse(0, 0, 21, 28, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        ctx.restore();
-      });
-      ctx.restore();
-    }
-
-    _drawMix(ctx, cx, cy) {
-      const s = this.stepState;
-      const r = 88;
-      ctx.save();
-      ctx.fillStyle = '#FFF9F0'; ctx.strokeStyle = INK; ctx.lineWidth = 3.5;
-      ctx.beginPath(); ctx.arc(cx, cy + 12, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = lerpColor('#FAF5EA', s.batterColor, s.progress);
-      ctx.beginPath(); ctx.arc(cx, cy + 12, r - 11, 0, Math.PI * 2); ctx.fill();
-      ctx.save(); ctx.translate(cx, cy + 12); ctx.rotate(s.angle);
-      ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 6; ctx.lineCap = 'round';
-      for (let k = 0; k < 3; k++) { ctx.rotate((Math.PI * 2) / 3); ctx.beginPath(); ctx.arc(0, 0, r * 0.52, 0, 1.3); ctx.stroke(); }
-      ctx.restore();
-      // Fouet bambou chasen !
-      const sx = cx + Math.cos(s.angle) * (r * 0.45), sy = cy + 12 + Math.sin(s.angle) * (r * 0.45);
-      ctx.strokeStyle = '#C99B6B'; ctx.lineWidth = 10; ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx + 44, sy - 60); ctx.stroke();
-      ctx.fillStyle = '#E5C596'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.arc(sx, sy, 15, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.restore();
     }
 
     _drawKnead(ctx, cx, cy) {
       const s = this.stepState;
       ctx.save();
-      ctx.fillStyle = 'rgba(255,252,245,0.55)'; ctx.beginPath(); ctx.ellipse(cx, cy + 14, 146, 86, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.save(); ctx.translate(cx, cy + 14); ctx.scale(lerp(0.55, 1.12, s.progress), lerp(0.55, 1.0, s.progress));
+      ctx.fillStyle = 'rgba(255,252,245,0.6)'; ctx.beginPath(); ctx.ellipse(cx, cy + 14, 152, 88, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.save(); ctx.translate(cx, cy + 14); ctx.scale(s.stretchX, s.stretchY);
       ctx.fillStyle = s.doughColor; ctx.strokeStyle = INK; ctx.lineWidth = 3;
       ctx.beginPath();
       if (s.shape === 'croissant') { ctx.moveTo(0, -68); ctx.lineTo(82, 58); ctx.quadraticCurveTo(0, 74, -82, 58); ctx.closePath(); }
@@ -2877,28 +3358,38 @@ button {
       if (s.shape === 'donut') { ctx.fillStyle = '#FDF8EE'; ctx.beginPath(); ctx.arc(0, 0, 24, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
       ctx.restore();
       ctx.save(); ctx.translate(s.pinX, s.pinY);
-      ctx.fillStyle = '#B88454'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
-      this._rr(ctx, -92, -11, 184, 22, 11); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#B88454'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5; this._rr(ctx, -92, -11, 184, 22, 11); ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#E0B98C'; this._rr(ctx, -60, -17, 120, 34, 9); ctx.fill(); ctx.stroke();
+      // Veine qui défile pour montrer le rouleau qui tourne !
+      ctx.strokeStyle = 'rgba(139,99,66,0.35)'; ctx.lineWidth = 2;
+      const gy = Math.sin(s.pinRoll) * 10;
+      ctx.beginPath(); ctx.moveTo(-54, gy); ctx.lineTo(54, gy); ctx.stroke();
       ctx.restore(); ctx.restore();
     }
 
     _drawFill(ctx, cx, cy) {
       const s = this.stepState;
       ctx.save();
+      // Bol de pâte source à gauche (il faut venir y puiser !)
+      ctx.fillStyle = '#FFF9F0'; ctx.strokeStyle = INK; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(s.bowlX, s.bowlY, 44, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = s.batterColor; ctx.beginPath(); ctx.arc(s.bowlX, s.bowlY, 35, 0, Math.PI * 2); ctx.fill();
+
+      // Plaque de moules à droite
       ctx.fillStyle = '#6C6460'; ctx.strokeStyle = INK; ctx.lineWidth = 3;
-      this._rr(ctx, cx - Math.min(this.w * 0.4, 190), cy - 36, Math.min(this.w * 0.8, 380), 108, 18); ctx.fill(); ctx.stroke();
+      this._rr(ctx, cx - Math.min(this.w * 0.36, 170) + 26, cy - 26, Math.min(this.w * 0.72, 340), 96, 18); ctx.fill(); ctx.stroke();
       this._getFillSlotPositions().forEach((pos, idx) => {
         ctx.fillStyle = idx % 2 === 0 ? '#F4C5D1' : '#CFE0CB'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.arc(pos.x, pos.y, 31, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        if (s.slots[idx].filled) {
-          ctx.fillStyle = s.batterColor; ctx.beginPath(); ctx.arc(pos.x, pos.y, 24, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(pos.x, pos.y, 29, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        if (s.slots[idx].done) {
+          ctx.fillStyle = s.batterColor; ctx.beginPath(); ctx.arc(pos.x, pos.y, 22, 0, Math.PI * 2); ctx.fill();
         }
       });
-      const sx = s.scooping ? s.scoopX : cx, sy = s.scooping ? s.scoopY : cy - 82;
-      ctx.fillStyle = '#B88454'; this._rr(ctx, sx - 6, sy - 44, 12, 44, 6); ctx.fill();
-      ctx.fillStyle = '#FFFDF9'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(sx, sy, 19, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = s.batterColor; ctx.beginPath(); ctx.arc(sx, sy, 13, 0, Math.PI * 2); ctx.fill();
+
+      // Cuillère (vide ou pleine de pâte !)
+      ctx.fillStyle = '#B88454'; this._rr(ctx, s.scoopX - 5, s.scoopY - 42, 10, 42, 5); ctx.fill();
+      ctx.fillStyle = '#FFFDF9'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(s.scoopX, s.scoopY, 18, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      if (s.hasScoopBatter) { ctx.fillStyle = s.batterColor; ctx.beginPath(); ctx.arc(s.scoopX, s.scoopY, 13, 0, Math.PI * 2); ctx.fill(); }
       ctx.restore();
     }
 
@@ -2906,15 +3397,15 @@ button {
       const s = this.stepState;
       const px = cx + s.panX, py = cy + 16 + s.panY;
       ctx.save();
-      ctx.fillStyle = `rgba(242, 146, 68, ${0.42 + Math.sin(time * 12) * 0.12})`;
-      ctx.beginPath(); ctx.arc(cx, cy + 16, 94, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = `rgba(242, 146, 68, ${0.42 + Math.sin(time * 12) * 0.12})`; ctx.beginPath(); ctx.arc(cx, cy + 16, 94, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = '#7A5236'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5; this._rr(ctx, px + 74, py - 10, 78, 20, 10); ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#4A423E'; ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(px, py, 82, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      const cooked = lerpColor(s.panColor, '#8F4E2B', s.progress * 0.55);
       s.items.forEach((it, i) => {
-        ctx.fillStyle = i % 2 === 0 ? cooked : lerpColor('#B2C886', '#729452', s.progress);
-        ctx.strokeStyle = INK; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.ellipse(px + it.ox, py + it.oy - it.hop, 18, 13, i * 0.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        const col = lerpColor(i % 2 === 0 ? s.panColor : '#B2C886', i % 2 === 0 ? '#8B4A28' : '#6F934E', it.cook * 0.65);
+        ctx.save(); ctx.translate(px + it.ox, py + it.oy - it.z); ctx.rotate(it.rot);
+        ctx.fillStyle = col; ctx.strokeStyle = INK; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(0, 0, 18, 12, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.restore();
       });
       ctx.restore();
     }
@@ -2929,15 +3420,29 @@ button {
       for (let i = 0; i < 3; i++) { ctx.fillStyle = '#D89E54'; ctx.beginPath(); ctx.arc(ox + 40 + i * 30, oy + 21, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
       const winX = ox + 20, winY = oy + 38, winW = ow - 40, winH = oh - 58;
       const g = ctx.createRadialGradient(cx, winY + winH / 2, 10, cx, winY + winH / 2, winW * 0.65);
-      g.addColorStop(0, `rgba(255, 200, 112, ${s.phase === 'baking' ? 0.88 : 0.35})`); g.addColorStop(1, '#3C271E');
+      g.addColorStop(0, `rgba(255, 200, 112, ${s.phase === 'baking' ? 0.90 : 0.35})`); g.addColorStop(1, '#3C271E');
       ctx.fillStyle = g; this._rr(ctx, winX, winY, winW, winH, 14); ctx.fill(); ctx.stroke();
-      const trayY = winY + winH * 0.65 + (s.phase === 'insert' ? s.trayOffsetY : 0);
-      ctx.fillStyle = '#574E49'; this._rr(ctx, cx - 92, trayY, 184, 13, 6); ctx.fill();
-      const puff = 1 + Math.min(1, s.cook) * 0.14;
+      const trayY = winY + winH * 0.68 + (s.phase === 'insert' ? s.trayOffsetY : 0);
+      // Plaque + papier sulfurisé
+      ctx.fillStyle = '#574E49'; this._rr(ctx, cx - 94, trayY, 188, 13, 6); ctx.fill();
+      ctx.fillStyle = '#FAF3E6'; this._rr(ctx, cx - 84, trayY - 3, 168, 5, 2); ctx.fill();
+      // Aliment qui gonfle et dore réalistement
+      const puff = 1 + Math.min(1, s.cook) * 0.18;
       const fc = s.cook <= s.goldMax ? lerpColor(s.rawColor, s.cookedColor, Math.min(1, s.cook / s.goldMax)) : lerpColor(s.cookedColor, '#4A2B1D', (s.cook - s.goldMax) * 3);
-      ctx.save(); ctx.translate(cx, trayY - 11); ctx.scale(puff, puff);
+      ctx.save(); ctx.translate(cx, trayY - 12); ctx.scale(puff, puff);
       ctx.fillStyle = fc; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.ellipse(0, -2, 52, 26, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.restore();
+      if (s.dish === 'cupcake') {
+        for (let k = -1; k <= 1; k++) {
+          ctx.fillStyle = '#F3C1CE'; this._rr(ctx, k * 42 - 14, -6, 28, 18, 4); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = fc; ctx.beginPath(); ctx.arc(k * 42, -6, 15, Math.PI, 0); ctx.fill(); ctx.stroke();
+        }
+      } else {
+        ctx.beginPath(); ctx.ellipse(0, -2, 54, 24, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // Grignes dorées sur le pain/croissant
+        ctx.strokeStyle = 'rgba(255,248,230,0.45)'; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.moveTo(-24, -10); ctx.lineTo(-10, 4); ctx.moveTo(0, -12); ctx.lineTo(14, 4); ctx.moveTo(22, -10); ctx.lineTo(34, 4); ctx.stroke();
+      }
+      ctx.restore();
       if (s.phase === 'baking') {
         const bx = ox + 16, by = oy + oh + 12, bw = ow - 32, bh = 18;
         ctx.fillStyle = '#FFFBF2'; ctx.strokeStyle = INK; ctx.lineWidth = 2; this._rr(ctx, bx, by, bw, bh, 9); ctx.fill(); ctx.stroke();
@@ -2952,18 +3457,26 @@ button {
 
     _drawBlend(ctx, cx, cy, time) {
       const s = this.stepState;
-      ctx.save(); ctx.translate(s.blending ? Math.sin(time * 55) * 4 : 0, 0);
+      ctx.save(); ctx.translate(s.blending ? Math.sin(time * 55) * 3.5 : 0, 0);
       ctx.fillStyle = this.options.equipHex || '#E9AEBE'; ctx.strokeStyle = INK; ctx.lineWidth = 3;
       this._rr(ctx, cx - 56, cy + 44, 112, 52, 16); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.fillStyle = 'rgba(255,255,255,0.58)';
       ctx.beginPath(); ctx.moveTo(cx - 58, cy - 82); ctx.lineTo(cx + 58, cy - 82); ctx.lineTo(cx + 44, cy + 44); ctx.lineTo(cx - 44, cy + 44); ctx.closePath(); ctx.fill(); ctx.stroke();
       ctx.fillStyle = s.drinkColor;
       ctx.beginPath(); ctx.moveTo(cx - 50, cy - 40); ctx.lineTo(cx + 50, cy - 40); ctx.lineTo(cx + 40, cy + 40); ctx.lineTo(cx - 40, cy + 40); ctx.closePath(); ctx.fill();
+      // Morceaux de fruits qui tourbillonnent et se mixent !
+      s.chunks.forEach(ch => {
+        ctx.globalAlpha = Math.max(0.05, 1 - s.progress * 1.15);
+        ctx.fillStyle = ch.col;
+        const a = ch.ang + s.spin * 0.4;
+        ctx.beginPath(); ctx.arc(cx + Math.cos(a) * ch.rad, cy + ch.yOff + Math.sin(a) * 10, 9 * (1 - s.progress * 0.6), 0, Math.PI * 2); ctx.fill();
+      });
+      ctx.globalAlpha = 1;
       ctx.fillStyle = INK; this._rr(ctx, cx - 64, cy - 96, 128, 16, 8); ctx.fill();
       ctx.restore();
     }
 
-    _drawFroth(ctx, cx, cy, time) {
+    _drawFroth(ctx, cx, cy) {
       const s = this.stepState;
       ctx.save();
       ctx.fillStyle = this.options.equipHex || '#F3E5CF'; ctx.strokeStyle = INK; ctx.lineWidth = 3;
@@ -2971,7 +3484,7 @@ button {
       ctx.fillStyle = '#CBD5E1'; ctx.fillRect(cx - 5, cy - 75, 10, 62);
       const py = s.pitcherY;
       ctx.fillStyle = '#E5E9EC'; this._rr(ctx, cx - 50, py - 28, 100, 80, [10, 10, 20, 20]); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = s.milkColor; ctx.beginPath(); ctx.ellipse(cx, py - 26, 44, 10 + s.progress * 14, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = s.milkColor; ctx.beginPath(); ctx.ellipse(cx, py - 26, 44, 10 + s.progress * 16, 0, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
     }
 
@@ -2992,57 +3505,38 @@ button {
       ctx.save(); ctx.translate(s.torchX, s.torchY);
       if (s.firing) {
         ctx.fillStyle = `rgba(255,165,52,${0.85 + Math.sin(time * 30) * 0.15})`;
-        ctx.beginPath(); ctx.ellipse(-10, 4, 24, 11, -0.35, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(-12, 4, 26, 11, -0.35, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#60A5FA'; ctx.beginPath(); ctx.ellipse(-2, 1, 11, 5, -0.35, 0, Math.PI * 2); ctx.fill();
       }
       ctx.fillStyle = INK; this._rr(ctx, 6, -12, 52, 20, 8); ctx.fill();
       ctx.restore(); ctx.restore();
     }
 
-    _drawDishTopDown(ctx, cx, cy) {
-      const radius = Math.min(this.w, this.h) * 0.24;
-      ctx.save();
-      ctx.fillStyle = '#FFFDF9'; ctx.strokeStyle = INK; ctx.lineWidth = 3.5;
-      ctx.beginPath(); ctx.arc(cx, cy + 12, radius + 18, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = this.recipe.color || '#DFA053';
-      ctx.beginPath(); ctx.arc(cx, cy + 12, radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      if (this.recipe.id === 'donut') { ctx.fillStyle = '#FFFDF9'; ctx.beginPath(); ctx.arc(cx, cy + 12, radius * 0.32, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
-      else if (this.recipe.id === 'pizza') { ctx.fillStyle = '#D95742'; ctx.beginPath(); ctx.arc(cx, cy + 12, radius * 0.84, 0, Math.PI * 2); ctx.fill(); }
-      this.dishArtwork.pipingPoints.forEach(pt => {
-        const px = cx + pt.nx * radius, py = cy + 12 + pt.ny * radius;
-        ctx.fillStyle = pt.color; ctx.beginPath(); ctx.arc(px, py, pt.r, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.beginPath(); ctx.arc(px - 3, py - 3, pt.r * 0.36, 0, Math.PI * 2); ctx.fill();
-      });
-      this.dishArtwork.placedToppings.forEach(tp => {
-        ctx.font = '25px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(tp.emoji, cx + tp.nx * radius, cy + 12 + tp.ny * radius);
-      });
-      ctx.restore();
-    }
-
-    _drawPipe(ctx, cx, cy) {
-      this._drawDishTopDown(ctx, cx, cy);
-      const s = this.stepState;
-      ctx.save(); ctx.translate(s.bagX, s.bagY); ctx.rotate(-0.6);
-      ctx.fillStyle = '#FFF9F0'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(36, -64); ctx.lineTo(66, -42); ctx.closePath(); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = s.frostingColor; ctx.beginPath(); ctx.arc(0, 0, 7, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
-    }
-
     _drawWrap(ctx, cx, cy) {
       const s = this.stepState;
       const bw = 180, bh = 142;
-      const by = cy - bh / 2 + 12;
+      const by = cy - bh / 2 + 12 - s.slideUp * 110;
       const boxCol = s.boxStyle === 'pastel' ? '#F6DCE3' : (s.boxStyle === 'cup' ? '#FFFBF4' : '#DFB889');
       ctx.save();
       ctx.fillStyle = boxCol; ctx.strokeStyle = INK; ctx.lineWidth = 3.5;
       this._rr(ctx, cx - bw / 2, by, bw, bh, 20); ctx.fill(); ctx.stroke();
-      if (s.stage === 0) {
+      if (s.flapFold < 0.85) {
         ctx.font = '56px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(this.recipe.emoji, cx, by + bh / 2);
-      } else {
-        ctx.fillStyle = '#E8738E'; ctx.fillRect(cx - 12, by, 24, bh); ctx.fillRect(cx - bw / 2, by + bh / 2 - 12, bw, 24);
-        ctx.font = '38px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('🎀', cx, by + bh / 2);
+      }
+      // Rabats qui se ferment progressivement
+      if (s.flapFold > 0) {
+        const fh = (bh / 2) * s.flapFold;
+        ctx.fillStyle = boxCol; ctx.strokeStyle = INK; ctx.lineWidth = 3;
+        this._rr(ctx, cx - bw / 2, by, bw, fh, [20, 20, 4, 4]); ctx.fill(); ctx.stroke();
+        this._rr(ctx, cx - bw / 2, by + bh - fh, bw, fh, [4, 4, 20, 20]); ctx.fill(); ctx.stroke();
+      }
+      // Ruban satiné qui se noue
+      if (s.ribbonTie > 0) {
+        ctx.fillStyle = '#E8738E';
+        ctx.fillRect(cx - 11, by, 22, bh * s.ribbonTie);
+        ctx.fillRect(cx - bw / 2, by + bh / 2 - 11, bw * s.ribbonTie, 22);
+        if (s.ribbonTie >= 0.8) { ctx.font = '38px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('🎀', cx, by + bh / 2); }
       }
       ctx.restore();
     }
@@ -3385,21 +3879,21 @@ button {
     document.getElementById('ptRows').innerHTML = rows.join('');
 
     const callouts = {
-      chop: `🔪 Glisse pour couper : ${step.ingredient || 'ingrédients'}`,
-      peel: `🍐 Glisse pour éplucher : ${step.ingredient || 'fruit'}`,
-      crack: '🥚 Glisse ou tape les œufs sur le bol',
-      pour: `🫖 Maintiens ton doigt jusqu’aux flèches vertes`,
-      mix: '🥣 Tourne ton doigt en cercles dans le bol',
-      knead: '🥖 Passe le rouleau de gauche à droite',
-      fill: '🧁 Glisse sur chaque moule pour le remplir',
-      saute: '🍳 Secoue la poêle avec ton doigt',
-      bake: '🔥 Glisse la plaque dans le four & surveille',
-      blend: '🧋 Maintiens ton doigt sur le blender',
-      froth: '☕ Monte & descends le pichet vapeur',
-      torch: '🔥 Passe la flamme sur toute la surface',
-      pipe: '🎀 Dessine ta crème directement au doigt',
-      top: stepState.isDrinkMontage ? '🧋 Touche glaçons, lait & sirop pour créer des couches !' : '🍓 Choisis une garniture & touche le plat',
-      wrap: '🎁 Glisse pour emballer & servir !'
+      chop: `🔪 Tranche ${step.ingredient || 'les ingrédients'} en glissant le couteau`,
+      peel: `🍐 Fais glisser l’économe du haut vers le bas pour éplucher`,
+      crack: '🥚 Glisse un œuf sur le rebord du bol pour le fêler, puis ouvre-le !',
+      pour: '🥄 Glisse une cuillerée du pot au bol, puis penche la bouilloire 80°C !',
+      mix: '🥣 Tourne le fouet en cercles jusqu’à ce que la pâte soit lisse',
+      knead: '🥖 Fais rouler le rouleau d’avant en arrière pour étaler la pâte',
+      fill: '🥣 Puise de la pâte dans le bol à gauche et remplis chaque moule !',
+      saute: '🍳 Secoue la poêle au doigt pour faire sauter & dorer les aliments',
+      bake: '🔥 Glisse la plaque dans le four puis sors-la au doré parfait !',
+      blend: '🧋 Maintiens ton doigt sur le blender pour mixer les morceaux',
+      froth: '☕ Monte & descends le pichet sous la buse vapeur',
+      torch: '🔥 Passe la flamme doucement pour caraméliser toute la surface',
+      pipe: '🎀 Dessine des rubans de crème continus à la poche à douille',
+      top: stepState.isDrinkMontage ? '🧋 Glisse glaçons & bouteilles de lait sur le verre, presse les pompes !' : '🍓 Choisis une garniture & pose-la sur ton plat',
+      wrap: '🎁 Glisse pour plier les rabats, nouer le ruban et servir !'
     };
     document.getElementById('kitchenCallout').textContent = callouts[step.type] || 'Prépare avec ton doigt ✨';
 
