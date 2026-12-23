@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Cozy Kitchen" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="theme-color" content="#FAF3E8" />
+  <title>Cozy Kitchen — Boulangerie &amp; Cuisine Cosy</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icon.png" />
+  <link rel="apple-touch-icon" href="./icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- =============================================================== -->
+    <!-- BARRE SUPÉRIEURE (HUD COSY)                                     -->
+    <!-- =============================================================== -->
+    <header class="hud-bar">
+      <div class="hud-brand">
+        <img src="./icon.png" alt="Cozy Kitchen" class="hud-logo" />
+        <div class="hud-title-wrap">
+          <div class="hud-title">Cozy Kitchen ✨</div>
+          <div class="hud-sub" id="hudSub">Jour 1 • 0 commandes servies</div>
+        </div>
+      </div>
+
+      <div class="hud-stats">
+        <span class="stat-pill coins">🪙 <span id="hudCoins">65</span></span>
+        <span class="stat-pill level" id="hudLevel">Niv. 1</span>
+        <span class="stat-pill rep" id="hudRep">4.8 ★</span>
+        <button class="hud-icon-btn" id="btnDaily" onclick="CozyApp.openDailyModal()" title="Récompense quotidienne">🎁</button>
+        <button class="hud-icon-btn muted" id="btnMusic" onclick="CozyApp.toggleMusic()" title="Musique douce">🎵</button>
+        <button class="hud-icon-btn" id="btnSound" onclick="CozyApp.toggleSound()" title="Sons ASMR">🔊</button>
+      </div>
+    </header>
+
+    <!-- =============================================================== -->
+    <!-- ZONE DE JEU PRINCIPALE                                          -->
+    <!-- =============================================================== -->
+    <main class="main-stage">
+      <!-- VUE 1 : COMPTOIR & SALLE PERSONNALISABLE -->
+      <section class="view-panel active" id="view-cafe">
+        <div class="cafe-layout">
+          <!-- Scène illustrée 2.5D de la boulangerie-café -->
+          <div class="cafe-scene-card">
+            <div class="cafe-wall wall-cream" id="cafeWall">
+              <div class="cafe-window"></div>
+              <div class="sunbeam"></div>
+              <div class="scene-decor-layer" id="sceneDecorLayer"></div>
+              <div class="customer-stage" id="customerStage"></div>
+              <div class="staff-helper-badge" id="staffBadges"></div>
+            </div>
+
+            <div class="cafe-counter counter-wood" id="cafeCounter">
+              <div class="vitrine-box" title="Vitrine pâtissière">🥐 🧁 🍓 🍪</div>
+              <div class="counter-candle" id="counterCandle" style="visibility:hidden;">🕯️</div>
+              <div class="vitrine-box" title="Coin café & boissons">☕ 🍵 🧋</div>
+            </div>
+
+            <div class="cafe-floor floor-oak" id="cafeFloor">
+              <span id="floorRoomLabel">🏡 Boulangerie-Café</span>
+              <span id="floorTipLabel">✨ Bonus déco : +0 % pourboires</span>
+            </div>
+          </div>
+
+          <!-- Panneau de commande client -->
+          <div class="order-panel">
+            <div class="customer-header">
+              <div>
+                <div class="customer-name" id="custName">Claire</div>
+                <div class="customer-role" id="custRole">Fleuriste du coin 🌸</div>
+              </div>
+              <span class="fidelity-hearts" id="custHearts">♥♡♡♡♡</span>
+            </div>
+
+            <div class="speech-bubble" id="custSpeech">
+              « Bonjour ! Une petite douceur pour bien démarrer la journée ? »
+            </div>
+
+            <div class="order-ticket">
+              <div class="ticket-top">
+                <div class="ticket-dish-emoji" id="ticketEmoji">🥐</div>
+                <div>
+                  <div class="ticket-dish-name" id="ticketName">Croissant au Beurre</div>
+                  <div class="ticket-dish-meta" id="ticketMeta">Prix : 14 🪙 • Ingrédients : -3 🪙</div>
+                </div>
+              </div>
+              <div class="ticket-extras" id="ticketExtras"></div>
+              <div class="ticket-steps-preview" id="ticketSteps"></div>
+            </div>
+
+            <div class="order-actions">
+              <button class="btn-cozy btn-primary" onclick="CozyApp.startCookingCurrentOrder()">
+                👩‍🍳 Préparer cette commande
+              </button>
+              <button class="btn-cozy btn-soft" onclick="CozyApp.nextCustomer()" title="Passer au client suivant">
+                🔄 Autre client
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VUE 2 : CUISINE TACTILE INTERACTIVE -->
+      <section class="view-panel" id="view-kitchen">
+        <div class="kitchen-shell">
+          <div class="kitchen-top-strip">
+            <div class="kitchen-recipe-info">
+              <button class="btn-cozy btn-soft btn-sm" onclick="CozyApp.cancelKitchen()">← Salle</button>
+              <strong id="kitchenDishLabel" style="font-size:15px;white-space:nowrap;">🥐 Croissant</strong>
+            </div>
+            <div class="kitchen-steps-dots" id="kitchenStepsDots"></div>
+          </div>
+
+          <div class="kitchen-workspace">
+            <div class="canvas-frame">
+              <canvas id="cookingCanvas"></canvas>
+              <div class="canvas-banner" id="canvasBanner">Prépare avec ton doigt !</div>
+              <div class="canvas-progress-bar">
+                <div class="canvas-progress-fill" id="canvasProgressFill"></div>
+              </div>
+            </div>
+
+            <aside class="kitchen-side-tools">
+              <div class="tool-box-title">✨ Étape en cours</div>
+              <div class="tool-instruction" id="toolInstruction">Suis les gestes directement avec ton doigt sur l'écran !</div>
+              <div class="tool-box-title" id="paletteTitle">Outils</div>
+              <div class="palette-grid" id="paletteGrid"></div>
+              <button class="btn-cozy btn-rose" id="btnKitchenConfirm" style="display:none;margin-top:auto;" onclick="CozyApp.confirmKitchenStep()">
+                ✓ Valider cette étape
+              </button>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- VUE 3 : LIVRE DE RECETTES + CRÉATEUR DE RECETTES PERSO -->
+      <section class="view-panel" id="view-recipes">
+        <div class="section-wrap">
+          <div class="section-hero">
+            <div>
+              <h2>📖 Livre de Recettes Cosy</h2>
+              <p id="recipesSummary">28 recettes gourmandes &amp; tes propres créations originales</p>
+            </div>
+          </div>
+
+          <!-- Studio Créateur de Recettes Libres -->
+          <form class="creator-box" onsubmit="CozyApp.createCustomRecipe(event)">
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+              <strong style="font-size:16px;">🌟 Créer ma propre recette signature</strong>
+              <span class="extra-tag rose">Les clients pourront la commander !</span>
+            </div>
+            <div class="creator-grid">
+              <div>
+                <label class="field-label" for="customName">Nom de ta recette</label>
+                <input class="cozy-input" id="customName" maxlength="32" placeholder="Ex : Cupcake Miel &amp; Fraise" required />
+              </div>
+              <div>
+                <label class="field-label" for="customEmoji">Icône du plat</label>
+                <select class="cozy-input" id="customEmoji">
+                  <option value="🧁">🧁 Cupcake / Pâtisserie</option>
+                  <option value="🍰">🍰 Gâteau / Layer Cake</option>
+                  <option value="🥐">🥐 Viennoiserie / Pain</option>
+                  <option value="🍪">🍪 Cookie / Donut</option>
+                  <option value="🍕">🍕 Plat / Pizza</option>
+                  <option value="🥞">🥞 Brunch / Pancake</option>
+                  <option value="🧋">🧋 Boisson / Latte</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="customBase">Style de préparation</label>
+                <select class="cozy-input" id="customBase">
+                  <option value="patisserie">Pâtisserie (œufs, four, poche à douille)</option>
+                  <option value="boulangerie">Boulangerie (farine, étaler, four)</option>
+                  <option value="boisson">Boisson cosy (verser, latte art)</option>
+                  <option value="plat">Plat salé (découper, garnir, cuire)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="customFrosting">Crème / Glaçage</label>
+                <select class="cozy-input" id="customFrosting">
+                  <option value="fraise">🌸 Rose Fraise</option>
+                  <option value="vanille">🍦 Vanille Crème</option>
+                  <option value="choco">🍫 Chocolat</option>
+                  <option value="sauge">🌿 Matcha Sauge</option>
+                  <option value="caramel">🍯 Caramel</option>
+                  <option value="myrtille">🫐 Myrtille</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="customTopping">Garniture star</label>
+                <select class="cozy-input" id="customTopping">
+                  <option value="fraise">🍓 Fraises</option>
+                  <option value="choco">🍫 Pépites Chocolat</option>
+                  <option value="myrtille">🫐 Myrtilles</option>
+                  <option value="noix">🌰 Noisettes</option>
+                  <option value="sucre">✨ Perles Sucre</option>
+                  <option value="menthe">🌿 Menthe</option>
+                  <option value="guimauve">☁️ Guimauves</option>
+                  <option value="avocat">🥑 Avocat</option>
+                </select>
+              </div>
+            </div>
+            <div style="display:flex;justify-content:flex-end;">
+              <button type="submit" class="btn-cozy btn-rose">✨ Ajouter à mon livre de recettes</button>
+            </div>
+          </form>
+
+          <div class="filter-pills" id="recipeFilterPills"></div>
+          <div class="cards-grid" id="recipesGrid"></div>
+        </div>
+      </section>
+
+      <!-- VUE 4 : BOUTIQUE DÉCORATION & PERSONNALISATION -->
+      <section class="view-panel" id="view-shop">
+        <div class="section-wrap">
+          <div class="section-hero">
+            <div>
+              <h2>🪴 Boutique Déco &amp; Personnalisation</h2>
+              <p>Personnalise murs, sol, comptoir, couleur du four, lumières, fleurs et accueille Brioche le chat !</p>
+            </div>
+          </div>
+          <div class="filter-pills" id="shopFilterPills"></div>
+          <div class="cards-grid" id="shopGrid"></div>
+        </div>
+      </section>
+
+      <!-- VUE 5 : GESTION, EMPLOYÉS, DÉFIS & HABITUÉS -->
+      <section class="view-panel" id="view-manage">
+        <div class="section-wrap">
+          <div class="section-hero">
+            <div>
+              <h2>🏡 Gestion, Équipe &amp; Défis</h2>
+              <p>Améliore ton matériel, agrandis ton café, embauche ton équipe et suis tes habitués !</p>
+            </div>
+            <button class="btn-cozy btn-soft btn-sm" onclick="CozyApp.resetSave()">↺ Nouvelle partie</button>
+          </div>
+
+          <h3 style="margin:4px 0 0;font-size:16px;font-weight:900;">⚙️ Équipements, Extensions &amp; Équipe</h3>
+          <div class="cards-grid" id="upgradesGrid"></div>
+
+          <h3 style="margin:8px 0 0;font-size:16px;font-weight:900;">🎯 Défis Culinaires</h3>
+          <div class="cards-grid" id="challengesGrid"></div>
+
+          <h3 style="margin:8px 0 0;font-size:16px;font-weight:900;">💛 Tes Clients Habitués</h3>
+          <div class="cards-grid" id="clientsGrid"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- =============================================================== -->
+    <!-- BARRE DE NAVIGATION INFÉRIEURE (iPad & iPhone)                  -->
+    <!-- =============================================================== -->
+    <nav class="bottom-dock">
+      <button class="dock-btn active" data-tab="cafe" onclick="CozyApp.switchTab('cafe')">
+        <span class="ico">🥐</span>
+        <span>Comptoir</span>
+      </button>
+      <button class="dock-btn" data-tab="kitchen" onclick="CozyApp.startCookingCurrentOrder()">
+        <span class="ico">👩‍🍳</span>
+        <span>Cuisine</span>
+      </button>
+      <button class="dock-btn" data-tab="recipes" onclick="CozyApp.switchTab('recipes')">
+        <span class="ico">📖</span>
+        <span>Recettes</span>
+      </button>
+      <button class="dock-btn" data-tab="shop" onclick="CozyApp.switchTab('shop')">
+        <span class="ico">🪴</span>
+        <span>Déco</span>
+      </button>
+      <button class="dock-btn" data-tab="manage" onclick="CozyApp.switchTab('manage')">
+        <span class="ico">🏡</span>
+        <span>Gestion</span>
+        <span class="dock-badge" id="dockManageBadge" style="display:none;">0</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- MODALE TICKET DE PAIEMENT & SATISFACTION -->
+  <div class="modal-overlay" id="receiptModal">
+    <div class="modal-card">
+      <div id="receiptEmoji" style="font-size:54px;">🥐</div>
+      <h2 id="receiptTitle" style="margin:4px 0 0;font-size:22px;font-weight:900;">Commande Parfaite !</h2>
+      <div class="stars-row" id="receiptStars">⭐⭐⭐</div>
+      <p id="receiptQuote" style="margin:6px 0 0;font-size:14px;font-weight:700;color:var(--choco-soft);"></p>
+      <div class="receipt-box" id="receiptLines"></div>
+      <button class="btn-cozy btn-primary" style="width:100%;" onclick="CozyApp.closeReceiptAndNext()">
+        ✨ Encaisser &amp; Client suivant
+      </button>
+    </div>
+  </div>
+
+  <!-- MODALE RÉCOMPENSE QUOTIDIENNE -->
+  <div class="modal-overlay" id="dailyModal">
+    <div class="modal-card">
+      <div style="font-size:48px;">🎁</div>
+      <h2 style="margin:6px 0 4px;font-size:21px;font-weight:900;">Récompense Quotidienne</h2>
+      <p style="margin:0 0 10px;font-size:13px;color:var(--choco-soft);">Reviens chaque jour pour agrandir ta boulangerie cosy !</p>
+      <div class="receipt-box" id="dailyContent"></div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn-cozy btn-soft" onclick="CozyApp.closeModal('dailyModal')">Fermer</button>
+        <button class="btn-cozy btn-rose" style="flex:1;" id="btnClaimDaily">🎁 Récupérer</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="./js/audio.js"></script>
+  <script src="./js/data.js"></script>
+  <script src="./js/cooking.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>

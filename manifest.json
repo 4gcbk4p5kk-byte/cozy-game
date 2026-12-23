@@ -1,0 +1,19 @@
+{
+  "name": "Cozy Kitchen — Boulangerie & Cuisine Cosy",
+  "short_name": "Cozy Kitchen",
+  "description": "Jeu mobile cosy de cuisine, boulangerie et pâtisserie tactile pour iPad et iPhone.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#FAF3E8",
+  "theme_color": "#FAF3E8",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
